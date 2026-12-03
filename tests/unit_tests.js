@@ -1511,6 +1511,191 @@ async function runUnitTests() {
     assert(contentJs.includes('case "CHAMELEON_GET_PREVIEW_BOUNDS"'));
   });
 
+  // 39. Enhanced Subdomain & Public Suffix Recognition
+  await test("U39", "Subdomain recognition: multi-part ccTLDs, hosting PSLs, www normalization, IPv6 & trailing dots", async () => {
+    // Multi-part ccTLDs (2-label & 3-label)
+    assert.strictEqual(StorageService.deriveRegistrableDomain("https://news.bbc.co.uk/world"), "bbc.co.uk");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("portal.ox.ac.uk"), "ox.ac.uk");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("service.gov.uk"), "service.gov.uk");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("library.sydney.edu.au"), "sydney.edu.au");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("portal.school.nsw.edu.au"), "school.nsw.edu.au");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("sub.app.io"), "app.io", "Must not misclassify 3-letter domain under 2-letter TLD as public suffix");
+
+    // Multi-tenant hosting public suffixes
+    assert.strictEqual(StorageService.deriveRegistrableDomain("https://alice.github.io/blog"), "alice.github.io");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("https://docs.alice.github.io/v2"), "alice.github.io");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("https://bob.github.io/"), "bob.github.io");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("https://preview.my-app.vercel.app"), "my-app.vercel.app");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("https://staging.site.netlify.app"), "site.netlify.app");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("https://app.pages.dev"), "app.pages.dev");
+
+    // Structured domain parsing across multi-level subdomains
+    const deep = StorageService.parseDomainInfo("https://a.b.c.example.co.uk:8443/path");
+    assert.strictEqual(deep.hostname, "a.b.c.example.co.uk");
+    assert.strictEqual(deep.registrableDomain, "example.co.uk");
+    assert.strictEqual(deep.publicSuffix, "co.uk");
+    assert.strictEqual(deep.subdomain, "a.b.c");
+    assert.deepStrictEqual(deep.subdomainLabels, ["a", "b", "c"]);
+    assert.strictEqual(deep.isSubdomain, true);
+    assert.strictEqual(deep.isApex, false);
+
+    // www. normalization & edge-case protection
+    assert.strictEqual(StorageService.stripWwwPrefix("www.example.com"), "example.com");
+    assert.strictEqual(StorageService.stripWwwPrefix("www.bbc.co.uk"), "bbc.co.uk");
+    assert.strictEqual(StorageService.stripWwwPrefix("www.co.uk"), "www.co.uk", "Must not strip www. when remainder is a bare public suffix");
+    assert.strictEqual(StorageService.stripWwwPrefix("www.github.io"), "www.github.io", "Must not strip www. when remainder is a hosting public suffix");
+
+    // Trailing dots, wildcard inputs, IPv4, IPv6, localhost
+    assert.strictEqual(StorageService.deriveRegistrableDomain("https://docs.example.com./guide"), "example.com");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("*.app.example.com"), "example.com");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("http://[::1]:8080/app"), "[::1]");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("[::1]:8080"), "[::1]");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("::1"), "::1");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("127.0.0.1:3000"), "127.0.0.1");
+    assert.strictEqual(StorageService.deriveRegistrableDomain("localhost:5173"), "localhost");
+    assert.strictEqual(StorageService.parseDomainInfo("http://[::1]:8080/").isIpOrLocalhost, true);
+
+    return "Verified multi-part ccTLD/hosting PSL parsing, multi-level subdomain extraction, www. normalization, trailing dots, and IPv4/IPv6/localhost";
+  });
+
+  // 40. Subdomain Scope Matching Specificity & www. Normalization
+  await test("U40", "Subdomain scope matching: multi-level specificity, www. normalization, and IP/PSL isolation", async () => {
+    const idRoot = StorageService.deriveSiteIdentity("https://example.com");
+    const idWww = StorageService.deriveSiteIdentity("https://www.example.com");
+    const idDocs = StorageService.deriveSiteIdentity("https://docs.example.com");
+    const idStaging = StorageService.deriveSiteIdentity("https://staging.app.example.com");
+    const idOther = StorageService.deriveSiteIdentity("https://other.example.com");
+
+    // Origin scope keeps www. and apex strictly isolated
+    const originWww = { siteKey: "https://www.example.com", matchScope: "origin" };
+    assert.strictEqual(StorageService.doesSiteRecordMatchIdentity(originWww, idWww).matches, true);
+    assert.strictEqual(StorageService.doesSiteRecordMatchIdentity(originWww, idRoot).matches, false);
+
+    // Subdomain scope on www.example.com covers apex and sibling subdomains
+    const subWww = { siteKey: "https://www.example.com", matchScope: "subdomain" };
+    assert.strictEqual(StorageService.doesSiteRecordMatchIdentity(subWww, idWww).matches, true);
+    assert.strictEqual(StorageService.doesSiteRecordMatchIdentity(subWww, idRoot).matches, true);
+    assert.strictEqual(StorageService.doesSiteRecordMatchIdentity(subWww, idDocs).matches, true);
+    assert.strictEqual(StorageService.doesSiteRecordMatchIdentity(subWww, idStaging).matches, true);
+
+    // Explicit apex record beats www.-normalized record on apex and siblings
+    const subApex = { siteKey: "https://example.com", matchScope: "subdomain" };
+    assert(
+      StorageService.doesSiteRecordMatchIdentity(subApex, idRoot).specificity >
+      StorageService.doesSiteRecordMatchIdentity(subWww, idRoot).specificity,
+      "Explicit apex subdomain record must outrank www.-normalized record on apex"
+    );
+    assert(
+      StorageService.doesSiteRecordMatchIdentity(subApex, idDocs).specificity >
+      StorageService.doesSiteRecordMatchIdentity(subWww, idDocs).specificity,
+      "Explicit apex subdomain record must outrank www.-normalized record on siblings"
+    );
+
+    // Multi-level subdomain specificity: app.example.com beats example.com for staging.app.example.com
+    const subApp = { siteKey: "https://app.example.com", matchScope: "subdomain" };
+    const mApp = StorageService.doesSiteRecordMatchIdentity(subApp, idStaging);
+    const mApex = StorageService.doesSiteRecordMatchIdentity(subApex, idStaging);
+    assert.strictEqual(mApp.matches, true);
+    assert.strictEqual(mApex.matches, true);
+    assert(mApp.specificity > mApex.specificity, "Deeper subdomain scope must beat broader root scope");
+    assert(mApp.specificity < 750, "Subdomain specificity must never overflow into hostname/origin tier");
+    assert.strictEqual(StorageService.doesSiteRecordMatchIdentity(subApp, idOther).matches, false, "Subdomain scope on app.example.com must not match sibling other.example.com");
+
+    // IPs and bare public suffixes must never wildcard-match unrelated hosts
+    const subIp = { siteKey: "http://127.0.0.1", matchScope: "subdomain" };
+    assert.strictEqual(StorageService.doesSiteRecordMatchIdentity(subIp, StorageService.deriveSiteIdentity("http://1.127.0.0.1")).matches, false);
+    assert.strictEqual(StorageService.doesSiteRecordMatchIdentity(subIp, StorageService.deriveSiteIdentity("http://127.0.0.1:8080")).matches, true);
+    const subPsl = { siteKey: "https://co.uk", matchScope: "subdomain" };
+    assert.strictEqual(StorageService.doesSiteRecordMatchIdentity(subPsl, StorageService.deriveSiteIdentity("https://bbc.co.uk")).matches, false);
+
+    return "Verified multi-level subdomain specificity ordering, www. normalization in subdomain scope, and IP/PSL isolation";
+  });
+
+  // 41. Multi-Level Domain Theme Priority & AccessControl Pattern Coverage
+  await test("U41", "Multi-level Domain Theme priority, hosting-PSL isolation, and AccessControl wildcard coverage", async () => {
+    const mockStorage = createMockChromeStorage();
+
+    await StorageService.saveDomainTheme(mockStorage, {
+      id: "theme_root",
+      domain: "example.com",
+      displayName: "Root Example Theme",
+      defaultStyles: { opacity: 80 },
+      defaultMedia: { mediaId: "preset_aurora_webp", playlist: ["preset_aurora_webp"] },
+      autoInheritSubdomains: true
+    });
+    await StorageService.saveDomainTheme(mockStorage, {
+      id: "theme_app",
+      domain: "*.app.example.com",
+      displayName: "App Subdomain Theme",
+      defaultStyles: { opacity: 55 },
+      defaultMedia: { mediaId: "preset_slate_dusk", playlist: ["preset_slate_dusk"] },
+      autoInheritSubdomains: true
+    });
+    await StorageService.saveDomainTheme(mockStorage, {
+      id: "theme_alice_gh",
+      domain: "alice.github.io",
+      displayName: "Alice GitHub Pages",
+      defaultStyles: { opacity: 60 },
+      defaultMedia: { mediaId: "preset_zen_forest", playlist: ["preset_zen_forest"] },
+      autoInheritSubdomains: true
+    });
+    await StorageService.saveDomainTheme(mockStorage, {
+      id: "theme_no_inherit",
+      domain: "strict.org",
+      displayName: "Strict Exact Theme",
+      defaultStyles: { opacity: 45 },
+      assignedSites: ["https://only.strict.org"],
+      autoInheritSubdomains: false
+    });
+
+    // Multi-level theme precedence: *.app.example.com wins on staging.app.example.com; example.com wins on blog.example.com
+    const resStaging = await StorageService.getSiteConfigForTarget(mockStorage, "https://staging.app.example.com/dashboard");
+    assert.strictEqual(resStaging.domainTheme?.id, "theme_app", "*.app.example.com theme must beat *.example.com on staging.app.example.com");
+    const resBlog = await StorageService.getSiteConfigForTarget(mockStorage, "https://blog.example.com/post");
+    assert.strictEqual(resBlog.domainTheme?.id, "theme_root", "example.com theme must match sibling blog.example.com");
+    const resWww = await StorageService.getSiteConfigForTarget(mockStorage, "https://www.example.com/");
+    assert.strictEqual(resWww.domainTheme?.id, "theme_root", "example.com theme must match www.example.com");
+
+    // Hosting PSL isolation: alice.github.io inherits to docs.alice.github.io but NOT bob.github.io
+    const resAliceDocs = await StorageService.getSiteConfigForTarget(mockStorage, "https://docs.alice.github.io/");
+    assert.strictEqual(resAliceDocs.domainTheme?.id, "theme_alice_gh");
+    const resBob = await StorageService.getSiteConfigForTarget(mockStorage, "https://bob.github.io/");
+    assert.strictEqual(resBob.domainTheme, null, "alice.github.io theme must never leak onto bob.github.io");
+
+    // autoInheritSubdomains: false only matches assignedSites (with strict origin isolation for scheme:// entries)
+    const resOnlyStrict = await StorageService.getSiteConfigForTarget(mockStorage, "https://only.strict.org/");
+    assert.strictEqual(resOnlyStrict.domainTheme?.id, "theme_no_inherit");
+    const resOnlyStrictHttp = await StorageService.getSiteConfigForTarget(mockStorage, "http://only.strict.org/");
+    assert.strictEqual(resOnlyStrictHttp.domainTheme, null, "Explicit https:// origin in assignedSites must not match http://");
+    const resOnlyStrictPort = await StorageService.getSiteConfigForTarget(mockStorage, "https://only.strict.org:8443/");
+    assert.strictEqual(resOnlyStrictPort.domainTheme, null, "Explicit origin in assignedSites must not match a different port");
+    const resOtherStrict = await StorageService.getSiteConfigForTarget(mockStorage, "https://other.strict.org/");
+    assert.strictEqual(resOtherStrict.domainTheme, null);
+
+    // Explicit origin in assignedSites for localhost:3000 must not leak onto localhost:8080
+    await StorageService.saveDomainTheme(mockStorage, {
+      id: "theme_local_3000",
+      domain: "localhost",
+      displayName: "Local 3000",
+      assignedSites: ["http://localhost:3000"],
+      autoInheritSubdomains: false
+    });
+    assert.strictEqual((await StorageService.getSiteConfigForTarget(mockStorage, "http://localhost:3000/app")).domainTheme?.id, "theme_local_3000");
+    assert.strictEqual((await StorageService.getSiteConfigForTarget(mockStorage, "http://localhost:8080/app")).domainTheme, null, "http://localhost:3000 must not match http://localhost:8080");
+
+    // AccessControl wildcard, port, trailing dot, and subdomain permission patterns
+    assert.strictEqual(AccessControl.hostPermissionPatternCovers("http://localhost/*", "http://localhost:3000/*"), true);
+    assert.strictEqual(AccessControl.hostPermissionPatternCovers("*://*.example.com/*", "https://a.b.example.com./*"), true);
+    assert.strictEqual(AccessControl.hostPermissionPatternCovers("*://*.example.com/*", "https://*.app.example.com/*"), true);
+    assert.strictEqual(AccessControl.hostPermissionPatternCovers("*://*.app.example.com/*", "https://*.example.com/*"), false);
+    assert.strictEqual(AccessControl.hostPermissionPatternCovers("*://*.example.com/*", "https://notexample.com/*"), false);
+    assert.strictEqual(AccessControl.hostPermissionPatternCovers("*://*.127.0.0.1/*", "http://1.127.0.0.1/*"), false);
+    assert.strictEqual(AccessControl.subdomainPermissionPatternForUrl("https://docs.app.example.com/x", "example.com"), "https://*.example.com/*");
+    assert.strictEqual(AccessControl.subdomainPermissionPatternForUrl("http://127.0.0.1:8080/x", "127.0.0.1"), "http://127.0.0.1/*");
+
+    return "Verified multi-level Domain Theme priority, hosting-PSL tenant isolation, and AccessControl wildcard/port/trailing-dot coverage";
+  });
+
   const failed = results.filter((r) => r.status === "FAIL");
   const report = {
     suite: "Tier 1 — Node.js Unit Tests",

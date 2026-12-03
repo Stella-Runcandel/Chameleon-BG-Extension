@@ -19,13 +19,57 @@
     }
   }
 
+  function isIpOrLocalhost(hostname) {
+    if (typeof hostname !== "string" || !hostname) return false;
+    const h = hostname.trim().toLowerCase().replace(/\.+$/, "");
+    return h === "localhost" || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(h) || h.includes(":") || (h.startsWith("[") && h.endsWith("]"));
+  }
+
+  function normalizeHostForPattern(rawHost) {
+    if (typeof rawHost !== "string") return "";
+    let h = rawHost.trim().toLowerCase();
+    if (!h) return "";
+    // Preserve bracketed IPv6 literals while stripping any trailing :port
+    const ipv6Match = h.match(/^(\[[^\]]+\])(?::\d+)?$/);
+    if (ipv6Match) return ipv6Match[1];
+    // Strip :port only when not an unbracketed IPv6 literal (which contains 2+ colons)
+    if (h.indexOf(":") === h.lastIndexOf(":")) {
+      h = h.replace(/:\d+$/, "");
+    }
+    return h.replace(/\.+$/, "");
+  }
+
+  function isSubdomainOrSameHost(hostname, parentDomain) {
+    const host = normalizeHostForPattern(hostname);
+    const parent = normalizeHostForPattern(parentDomain);
+    if (!host || !parent) return false;
+    if (host === parent) return true;
+    if (isIpOrLocalhost(host) || isIpOrLocalhost(parent)) return false;
+    return host.endsWith("." + parent);
+  }
+
   // Host permissions in Chrome match schemes/hosts/paths but not ports. This grant
   // therefore covers a host across its ports; exact-origin profile checks below limit
   // ChameleonBG's actual activation to the saved origin.
   function originPermissionPatternForUrl(rawUrl) {
     const url = parseSupportedPageUrl(rawUrl);
     if (!url) return null;
-    return `${url.protocol}//${url.hostname}/*`;
+    const host = normalizeHostForPattern(url.hostname) || url.hostname.toLowerCase();
+    return `${url.protocol}//${host}/*`;
+  }
+
+  function subdomainPermissionPatternForUrl(rawUrl, parentDomain) {
+    const url = parseSupportedPageUrl(rawUrl);
+    if (!url) return null;
+    const host = normalizeHostForPattern(url.hostname) || url.hostname.toLowerCase();
+    if (isIpOrLocalhost(host)) {
+      return `${url.protocol}//${host}/*`;
+    }
+    const base = parentDomain ? normalizeHostForPattern(parentDomain).replace(/^\*\./, "") : host;
+    if (!base || isIpOrLocalhost(base) || !isSubdomainOrSameHost(host, base)) {
+      return `${url.protocol}//*.${host}/*`;
+    }
+    return `${url.protocol}//*.${base}/*`;
   }
 
   function hostPermissionPatternCovers(grantedPattern, wantedPattern) {
@@ -37,10 +81,19 @@
     const wanted = wantedPattern.match(/^(https?):\/\/([^/]+)(?:\/.*)?$/i);
     if (!granted || !wanted) return grantedPattern === wantedPattern;
     const schemeOk = granted[1] === "*" || granted[1].toLowerCase() === wanted[1].toLowerCase();
-    const host = granted[2].toLowerCase();
-    const targetHost = wanted[2].toLowerCase();
-    const hostOk = host === "*" || host === targetHost || (host.startsWith("*.") && (targetHost === host.slice(2) || targetHost.endsWith("." + host.slice(2))));
-    return schemeOk && hostOk;
+    if (!schemeOk) return false;
+    const host = normalizeHostForPattern(granted[2]);
+    const targetHost = normalizeHostForPattern(wanted[2]);
+    if (!host || !targetHost) return false;
+    if (host === "*" || host === targetHost) return true;
+    if (host.startsWith("*.")) {
+      const base = host.slice(2);
+      if (!base || isIpOrLocalhost(base)) return false;
+      const targetBase = targetHost.startsWith("*.") ? targetHost.slice(2) : targetHost;
+      if (!targetBase || isIpOrLocalhost(targetBase)) return false;
+      return targetBase === base || targetBase.endsWith("." + base);
+    }
+    return false;
   }
 
   function siteAccessStorageKey(origin) {
@@ -125,7 +178,11 @@
     SITE_CONSENT_VERSION,
     SITE_ACCESS_KEY_PREFIX,
     parseSupportedPageUrl,
+    isIpOrLocalhost,
+    normalizeHostForPattern,
+    isSubdomainOrSameHost,
     originPermissionPatternForUrl,
+    subdomainPermissionPatternForUrl,
     hostPermissionPatternCovers,
     siteAccessStorageKey,
     hasPersistentHostGrant,

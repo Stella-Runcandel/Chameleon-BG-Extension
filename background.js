@@ -413,9 +413,13 @@ async function listSavedSites() {
       const u = parseSupportedPageUrl(t.url);
       return u && u.origin.toLowerCase() === parsed.origin.toLowerCase();
     }).map((t) => t.id);
+    const domainInfo = ChameleonStorageService.parseDomainInfo(parsed.hostname);
     sites.push({
       origin: parsed.origin.toLowerCase(),
       hostname: parsed.hostname,
+      registrableDomain: domainInfo.registrableDomain,
+      subdomain: domainInfo.subdomain,
+      matchScope: cfg.matchScope || "origin",
       componentCount: components.length,
       customizedCount: components.filter((c) => c && c.enabled !== false && ((c.playlist && c.playlist.length > 0) || c.activeMediaId)).length,
       enabled: Boolean(access && access.enabled === true && cfg.enabled !== false),
@@ -1654,6 +1658,8 @@ async function handleRuntimeMessage(message, sender) {
           url: tab.url,
           siteKey: identity.originKey,
           hostname: identity.hostname,
+          registrableDomain: identity.registrableDomain || "",
+          subdomain: identity.subdomain || "",
           title: tab.title || "",
           origin: identity.originKey,
           originPattern: originPermissionPatternForUrl(tab.url),

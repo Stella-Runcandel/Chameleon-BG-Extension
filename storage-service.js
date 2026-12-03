@@ -1258,6 +1258,213 @@
     return next;
   }
 
+  // Multi-part public suffixes (ccTLD 2nd/3rd-level registries + major multi-tenant hosting suffixes).
+  // Used by `deriveRegistrableDomain` and `parseDomainInfo` so subdomains under `.co.uk`, `.com.au`,
+  // `.github.io`, `.vercel.app`, etc. resolve to the true registrable site boundary (eTLD+1).
+  const MULTI_PART_SLD = new Set([
+    // Country-code 2-label public suffixes
+    "co.uk", "org.uk", "me.uk", "ltd.uk", "plc.uk", "net.uk", "sch.uk", "ac.uk", "gov.uk", "nhs.uk", "police.uk",
+    "com.au", "net.au", "org.au", "edu.au", "gov.au", "asn.au", "id.au",
+    "co.nz", "org.nz", "net.nz", "govt.nz", "ac.nz", "school.nz", "geek.nz", "kiwi.nz",
+    "co.jp", "ne.jp", "or.jp", "go.jp", "ac.jp", "ed.jp", "gr.jp", "lg.jp",
+    "com.br", "net.br", "org.br", "gov.br", "edu.br",
+    "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
+    "com.sg", "edu.sg", "gov.sg", "org.sg", "net.sg",
+    "co.in", "net.in", "org.in", "gen.in", "firm.in", "ind.in", "ac.in", "edu.in", "gov.in", "nic.in", "res.in",
+    "co.za", "org.za", "net.za", "gov.za", "ac.za", "edu.za",
+    "com.mx", "org.mx", "gob.mx", "edu.mx", "net.mx",
+    "com.tr", "org.tr", "net.tr", "edu.tr", "gov.tr", "gen.tr", "biz.tr",
+    "co.kr", "ne.kr", "or.kr", "re.kr", "pe.kr", "go.kr", "ac.kr",
+    "com.tw", "org.tw", "net.tw", "edu.tw", "gov.tw",
+    "com.hk", "org.hk", "net.hk", "edu.hk", "gov.hk",
+    "com.my", "org.my", "net.my", "edu.my", "gov.my",
+    "com.ph", "org.ph", "net.ph", "edu.ph", "gov.ph",
+    "com.ru", "net.ru", "org.ru",
+    "gc.ca", "qc.ca", "ab.ca", "bc.ca", "mb.ca", "nb.ca", "nf.ca", "nl.ca", "ns.ca", "nt.ca", "nu.ca", "on.ca", "pe.ca", "sk.ca", "yk.ca",
+    "co.il", "org.il", "net.il", "ac.il", "gov.il",
+    "co.id", "or.id", "ac.id", "go.id", "web.id", "sch.id",
+    "com.ar", "org.ar", "gov.ar", "gob.ar", "edu.ar",
+    "com.co", "org.co", "gov.co", "edu.co",
+    "com.pe", "org.pe", "gob.pe", "edu.pe",
+    "com.ua", "org.ua", "net.ua", "gov.ua", "edu.ua",
+    "com.pl", "net.pl", "org.pl", "gov.pl", "edu.pl",
+    "com.vn", "net.vn", "org.vn", "gov.vn", "edu.vn",
+    "co.th", "or.th", "ac.th", "go.th", "in.th",
+    "com.sa", "net.sa", "org.sa", "gov.sa", "edu.sa",
+    "com.eg", "org.eg", "gov.eg", "edu.eg",
+    "com.ng", "org.ng", "gov.ng", "edu.ng",
+    "co.ke", "or.ke", "ac.ke", "go.ke",
+    "com.pk", "org.pk", "gov.pk", "edu.pk",
+    "com.bd", "org.bd", "gov.bd", "edu.bd",
+    "com.es", "nom.es", "org.es", "gob.es", "edu.es",
+    "eu.org", "uk.com", "us.com", "de.com",
+    // Country-code 3-label public suffixes
+    "act.edu.au", "nsw.edu.au", "vic.edu.au", "qld.edu.au", "wa.edu.au", "sa.edu.au", "tas.edu.au", "nt.edu.au",
+    "blogspot.co.uk",
+    // Multi-tenant hosting & platform public suffixes (PSL private section)
+    "github.io", "gitlab.io", "bitbucket.io", "sourceforge.io",
+    "pages.dev", "workers.dev", "vercel.app", "netlify.app",
+    "herokuapp.com", "onrender.com", "fly.dev", "railway.app", "surge.sh", "deno.dev",
+    "web.app", "firebaseapp.com", "appspot.com", "cloudfront.net", "azurewebsites.net", "s3.amazonaws.com",
+    "blogspot.com", "wordpress.com", "tumblr.com", "substack.com", "notion.site",
+    "glitch.me", "repl.co", "replit.app", "readthedocs.io", "neocities.org",
+    "itch.io", "carrd.co", "webflow.io", "framer.website", "wixsite.com",
+    "myshopify.com", "kinsta.cloud", "pantheonsite.io", "pythonanywhere.com"
+  ]);
+
+  function isIpOrLocalhostHost(hostname) {
+    if (typeof hostname !== "string" || !hostname) return false;
+    const h = hostname.trim().toLowerCase().replace(/\.+$/, "");
+    if (h === "localhost") return true;
+    if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(h)) return true;
+    if (h.includes(":") || (h.startsWith("[") && h.endsWith("]"))) return true;
+    return false;
+  }
+
+  function normalizeHostname(urlOrHostname) {
+    if (!urlOrHostname) return "";
+    let raw = String(urlOrHostname).trim().toLowerCase();
+    if (!raw) return "";
+    try {
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+        raw = new URL(raw).hostname.toLowerCase();
+      } else {
+        raw = raw.split("/")[0].split("?")[0].split("#")[0];
+        const ipv6Bracket = raw.match(/^(\[[^\]]+\])(?::\d+)?$/);
+        if (ipv6Bracket) {
+          raw = ipv6Bracket[1];
+        } else if (raw.indexOf(":") === raw.lastIndexOf(":")) {
+          // Strip :port only for non-IPv6 hosts (single colon)
+          raw = raw.replace(/:\d+$/, "");
+        }
+      }
+    } catch (_) {
+      raw = raw.split("/")[0].split("?")[0].split("#")[0];
+      const ipv6Bracket = raw.match(/^(\[[^\]]+\])(?::\d+)?$/);
+      if (ipv6Bracket) {
+        raw = ipv6Bracket[1];
+      } else if (raw.indexOf(":") === raw.lastIndexOf(":")) {
+        raw = raw.replace(/:\d+$/, "");
+      }
+    }
+    return raw.replace(/\.+$/, "");
+  }
+
+  function isBarePublicSuffix(hostname) {
+    if (!hostname || isIpOrLocalhostHost(hostname)) return false;
+    const h = hostname.toLowerCase().replace(/\.+$/, "");
+    if (!h.includes(".")) return true; // single-label TLD like "com"
+    return MULTI_PART_SLD.has(h);
+  }
+
+  function stripWwwPrefix(hostname) {
+    const h = normalizeHostname(hostname);
+    if (!h || isIpOrLocalhostHost(h)) return h;
+    if (h.startsWith("www.")) {
+      const rest = h.slice(4);
+      // Only strip `www.` when the remainder is a real domain, not a bare public suffix (e.g. `www.co.uk`)
+      if (rest && rest.includes(".") && !isBarePublicSuffix(rest)) {
+        return rest;
+      }
+    }
+    return h;
+  }
+
+  function deriveRegistrableDomain(urlOrHostname) {
+    if (!urlOrHostname) return "";
+    let raw = String(urlOrHostname).trim().toLowerCase();
+    // Handle wildcard inputs like `*.app.example.com` or `https://*.example.com`
+    raw = raw.replace(/^([a-z][a-z0-9+.-]*:\/\/)\*\./i, "$1").replace(/^\*\./, "");
+    raw = normalizeHostname(raw);
+    if (!raw) return "";
+
+    if (isIpOrLocalhostHost(raw)) {
+      return raw;
+    }
+
+    const parts = raw.split(".").filter(Boolean);
+    if (parts.length <= 1) {
+      return parts.join(".");
+    }
+
+    if (parts.length >= 4) {
+      const lastThree = `${parts[parts.length - 3]}.${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+      if (MULTI_PART_SLD.has(lastThree)) {
+        return parts.slice(-4).join(".");
+      }
+    }
+
+    if (parts.length >= 3) {
+      const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+      if (MULTI_PART_SLD.has(lastTwo)) {
+        return parts.slice(-3).join(".");
+      }
+    }
+
+    if (parts.length <= 2) {
+      return parts.join(".");
+    }
+
+    return parts.slice(-2).join(".");
+  }
+
+  function parseDomainInfo(urlOrHostname) {
+    const hostname = normalizeHostname(urlOrHostname);
+    if (!hostname) {
+      return {
+        hostname: "",
+        registrableDomain: "",
+        publicSuffix: "",
+        subdomain: "",
+        subdomainLabels: [],
+        isApex: false,
+        isWww: false,
+        isSubdomain: false,
+        isIpOrLocalhost: false,
+        canonicalHostname: ""
+      };
+    }
+
+    const isIpOrLocal = isIpOrLocalhostHost(hostname);
+    if (isIpOrLocal) {
+      return {
+        hostname,
+        registrableDomain: hostname,
+        publicSuffix: "",
+        subdomain: "",
+        subdomainLabels: [],
+        isApex: false,
+        isWww: false,
+        isSubdomain: false,
+        isIpOrLocalhost: true,
+        canonicalHostname: hostname
+      };
+    }
+
+    const registrableDomain = deriveRegistrableDomain(hostname);
+    const regParts = registrableDomain.split(".").filter(Boolean);
+    const publicSuffix = regParts.length >= 2 ? regParts.slice(1).join(".") : "";
+    let subdomain = "";
+    if (hostname !== registrableDomain && hostname.endsWith("." + registrableDomain)) {
+      subdomain = hostname.slice(0, hostname.length - registrableDomain.length - 1);
+    }
+    const subdomainLabels = subdomain ? subdomain.split(".").filter(Boolean) : [];
+    const canonicalHostname = stripWwwPrefix(hostname);
+
+    return {
+      hostname,
+      registrableDomain,
+      publicSuffix,
+      subdomain,
+      subdomainLabels,
+      isApex: subdomain === "" && !isBarePublicSuffix(hostname),
+      isWww: subdomain === "www",
+      isSubdomain: subdomain !== "",
+      isIpOrLocalhost: false,
+      canonicalHostname
+    };
+  }
+
   /**
    * Compute canonical site identity from a URL or Location object.
    * Defaults to exact origin (`protocol://hostname:port`).
@@ -1274,28 +1481,54 @@
           protocol: "file:",
           hostname: "local-file",
           port: "",
-          hostWithPort: "local-file"
+          hostWithPort: "local-file",
+          registrableDomain: "local-file",
+          subdomain: ""
         };
       }
-      const originKey = `${u.protocol}//${u.hostname}${u.port ? ":" + u.port : ""}`.toLowerCase();
+      const cleanHost = u.hostname.toLowerCase().replace(/\.+$/, "");
+      const originKey = `${u.protocol}//${cleanHost}${u.port ? ":" + u.port : ""}`.toLowerCase();
+      const domainInfo = parseDomainInfo(cleanHost);
       return {
         originKey,
         protocol: u.protocol.toLowerCase(),
-        hostname: u.hostname.toLowerCase(),
+        hostname: cleanHost,
         port: u.port || "",
-        hostWithPort: `${u.hostname}${u.port ? ":" + u.port : ""}`.toLowerCase()
+        hostWithPort: `${cleanHost}${u.port ? ":" + u.port : ""}`.toLowerCase(),
+        registrableDomain: domainInfo.registrableDomain,
+        subdomain: domainInfo.subdomain
       };
     } catch (_) {
       const raw = String(urlOrLocation || "local-page").trim().toLowerCase();
       if (/^https?:\/\//.test(raw)) {
-        return { originKey: raw, protocol: raw.split("//")[0], hostname: raw.split("//")[1] || raw, port: "", hostWithPort: raw.split("//")[1] || raw };
+        const hostPart = (raw.split("//")[1] || raw).split("/")[0];
+        const cleanHost = normalizeHostname(hostPart);
+        const domainInfo = parseDomainInfo(cleanHost);
+        return {
+          originKey: raw.replace(/\/+$/, ""),
+          protocol: raw.split("//")[0],
+          hostname: cleanHost,
+          port: "",
+          hostWithPort: hostPart,
+          registrableDomain: domainInfo.registrableDomain,
+          subdomain: domainInfo.subdomain
+        };
       }
+      const cleanHost = normalizeHostname(raw);
+      const ipv6PortMatch = raw.match(/^\[[^\]]+\]:(\d+)$/);
+      const port = ipv6PortMatch
+        ? ipv6PortMatch[1]
+        : (raw.indexOf(":") === raw.lastIndexOf(":") ? ((raw.match(/:(\d+)$/) || ["", ""])[1]) : "");
+      const hostWithPort = port ? `${cleanHost}:${port}` : cleanHost;
+      const domainInfo = parseDomainInfo(cleanHost);
       return {
-        originKey: `https://${raw}`,
+        originKey: `https://${hostWithPort}`,
         protocol: "https:",
-        hostname: raw.replace(/:\d+$/, ""),
-        port: (raw.match(/:(\d+)$/) || ["", ""])[1],
-        hostWithPort: raw
+        hostname: cleanHost,
+        port,
+        hostWithPort,
+        registrableDomain: domainInfo.registrableDomain,
+        subdomain: domainInfo.subdomain
       };
     }
   }
@@ -1322,35 +1555,67 @@
   /**
    * Check whether a candidate stored site record applies to a given page URL/Location
    * according to its configured `matchScope` (`"origin"` | `"hostname"` | `"subdomain"`).
+   *
+   * Specificity hierarchy (guaranteed non-overlapping):
+   * - origin exact match: 1000
+   * - hostname exact host + port: 800; exact host: 750
+   * - subdomain exact host + port: 600; exact host: 550
+   * - subdomain `www.`-normalized apex match: 500
+   * - subdomain descendant match: 300 + depth * 20 (most specific subdomain wins!)
    */
   function doesSiteRecordMatchIdentity(record, pageIdentity) {
     if (!record || !pageIdentity) return { matches: false, specificity: 0 };
     const scope = record.matchScope || "origin";
     const recId = deriveSiteIdentity(record.siteKey || record.originKey || record.hostname || "");
+    const recHost = normalizeHostname(recId.hostname);
+    const pageHost = normalizeHostname(pageIdentity.hostname);
 
     if (scope === "origin") {
       if (record.siteKey === pageIdentity.originKey || recId.originKey === pageIdentity.originKey) {
-        return { matches: true, specificity: 300 };
+        return { matches: true, specificity: 1000 };
       }
       return { matches: false, specificity: 0 };
     }
 
     if (scope === "hostname") {
-      if (recId.hostname === pageIdentity.hostname && recId.port === pageIdentity.port) {
-        return { matches: true, specificity: 220 };
+      if (recHost && recHost === pageHost && recId.port === (pageIdentity.port || "")) {
+        return { matches: true, specificity: 800 };
       }
-      if (recId.hostname === pageIdentity.hostname) {
-        return { matches: true, specificity: 200 };
+      if (recHost && recHost === pageHost) {
+        return { matches: true, specificity: 750 };
       }
       return { matches: false, specificity: 0 };
     }
 
     if (scope === "subdomain") {
-      if (recId.hostname === pageIdentity.hostname) {
-        return { matches: true, specificity: 150 };
+      if (!recHost || !pageHost || isBarePublicSuffix(recHost)) {
+        return { matches: false, specificity: 0 };
       }
-      if (pageIdentity.hostname.endsWith("." + recId.hostname)) {
-        return { matches: true, specificity: 100 + recId.hostname.length };
+      // IPv4, IPv6, and localhost only match exact host equality (never suffix matching)
+      if (isIpOrLocalhostHost(recHost) || isIpOrLocalhostHost(pageHost)) {
+        if (recHost === pageHost) {
+          return { matches: true, specificity: recId.port === (pageIdentity.port || "") ? 600 : 550 };
+        }
+        return { matches: false, specificity: 0 };
+      }
+      if (recHost === pageHost) {
+        return { matches: true, specificity: recId.port === (pageIdentity.port || "") ? 600 : 550 };
+      }
+      if (pageHost.endsWith("." + recHost)) {
+        const depth = recHost.split(".").length;
+        return { matches: true, specificity: 300 + depth * 20 + Math.min(recHost.length, 100) * 0.01 };
+      }
+      // `www.` normalization in subdomain scope: a record saved on `www.example.com`
+      // with `matchScope: "subdomain"` also covers `example.com` and `*.example.com`.
+      const recStripped = stripWwwPrefix(recHost);
+      if (recStripped !== recHost && !isBarePublicSuffix(recStripped)) {
+        if (pageHost === recStripped) {
+          return { matches: true, specificity: 500 };
+        }
+        if (pageHost.endsWith("." + recStripped)) {
+          const depth = recStripped.split(".").length;
+          return { matches: true, specificity: 300 + depth * 20 - 1 + Math.min(recStripped.length, 100) * 0.01 };
+        }
       }
       return { matches: false, specificity: 0 };
     }
@@ -1482,13 +1747,21 @@
 
     const initialFetch = await storageArea.get([directStorageKey, SITE_INDEX_KEY, "globalSettings"]);
     const globalSettings = initialFetch.globalSettings || {};
-    const matchedTheme = await findThemeForTarget(storageArea, targetUrlOrKey);
+    let matchedTheme = await findThemeForTarget(storageArea, targetUrlOrKey);
 
-    const applyThemeIfPresent = (record) => {
-      if (!matchedTheme) return record;
+    const resolveThemeForRecord = async (record) => {
+      if (record && record.themeId && (!matchedTheme || matchedTheme.id !== record.themeId)) {
+        const explicitTheme = await getDomainTheme(storageArea, record.themeId);
+        if (explicitTheme) return explicitTheme;
+      }
+      return matchedTheme;
+    };
+
+    const applyThemeIfPresent = (record, themeToApply) => {
+      if (!themeToApply) return record;
       const cloned = JSON.parse(JSON.stringify(record));
       if (!cloned.components || Object.keys(cloned.components).length === 0) {
-        if (matchedTheme.defaultMedia?.mediaId || (Array.isArray(matchedTheme.defaultMedia?.playlist) && matchedTheme.defaultMedia.playlist.length > 0)) {
+        if (themeToApply.defaultMedia?.mediaId || (Array.isArray(themeToApply.defaultMedia?.playlist) && themeToApply.defaultMedia.playlist.length > 0)) {
           cloned.components = {
             root_page: {
               id: "root_page",
@@ -1498,15 +1771,16 @@
           };
         }
       }
-      return resolveEffectiveConfig(cloned, matchedTheme, globalSettings);
+      return resolveEffectiveConfig(cloned, themeToApply, globalSettings);
     };
 
     if (initialFetch[directStorageKey]) {
+      const effectiveTheme = await resolveThemeForRecord(initialFetch[directStorageKey]);
       return {
         matched: true,
         siteKey: identity.originKey,
-        siteConfig: applyThemeIfPresent(initialFetch[directStorageKey]),
-        domainTheme: matchedTheme || null
+        siteConfig: applyThemeIfPresent(initialFetch[directStorageKey], effectiveTheme),
+        domainTheme: effectiveTheme || null
       };
     }
 
@@ -1527,11 +1801,12 @@
       }
 
       if (bestRecord) {
+        const effectiveTheme = await resolveThemeForRecord(bestRecord);
         return {
           matched: true,
           siteKey: bestRecord.siteKey,
-          siteConfig: applyThemeIfPresent(bestRecord),
-          domainTheme: matchedTheme || null
+          siteConfig: applyThemeIfPresent(bestRecord, effectiveTheme),
+          domainTheme: effectiveTheme || null
         };
       }
     }
@@ -1550,7 +1825,7 @@
       return {
         matched: true,
         siteKey: identity.originKey,
-        siteConfig: applyThemeIfPresent(defaultConfig),
+        siteConfig: applyThemeIfPresent(defaultConfig, matchedTheme),
         domainTheme: matchedTheme
       };
     }
@@ -1702,61 +1977,25 @@
     return withStorageLock(() => saveSiteConfigConflictSafeUnlocked(storageArea, rawSiteKey, incomingConfig, options));
   }
 
-  const MULTI_PART_SLD = new Set([
-    "co.uk", "org.uk", "me.uk", "ltd.uk", "plc.uk", "net.uk", "sch.uk", "ac.uk", "gov.uk",
-    "com.au", "net.au", "org.au", "edu.au", "gov.au",
-    "co.nz", "org.nz", "net.nz", "govt.nz", "ac.nz",
-    "co.jp", "ne.jp", "or.jp", "go.jp", "ac.jp", "ed.jp",
-    "com.br", "net.br", "org.br", "gov.br",
-    "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
-    "com.sg", "edu.sg", "gov.sg", "org.sg", "net.sg",
-    "co.in", "net.in", "org.in", "gen.in", "firm.in", "ind.in",
-    "co.za", "org.za", "net.za",
-    "com.mx", "org.mx", "gob.mx", "edu.mx",
-    "com.tr", "org.tr", "net.tr", "edu.tr", "gov.tr",
-    "co.kr", "ne.kr", "or.kr", "re.kr", "pe.kr", "go.kr",
-    "com.tw", "org.tw", "net.tw", "edu.tw", "gov.tw",
-    "com.hk", "org.hk", "net.hk", "edu.hk", "gov.hk",
-    "com.my", "org.my", "net.my", "edu.my", "gov.my",
-    "com.ph", "org.ph", "net.ph", "edu.ph", "gov.ph",
-    "com.ru", "net.ru", "org.ru",
-    "gc.ca", "qc.ca"
-  ]);
-
-  function deriveRegistrableDomain(urlOrHostname) {
-    if (!urlOrHostname) return "";
-    let raw = String(urlOrHostname).trim().toLowerCase();
-    try {
-      if (/^[a-z]+:\/\//i.test(raw)) {
-        raw = new URL(raw).hostname.toLowerCase();
-      } else {
-        raw = raw.split("/")[0].split("?")[0].split("#")[0];
-        raw = raw.replace(/:\d+$/, "");
-      }
-    } catch (_) {
-      raw = raw.split("/")[0].replace(/:\d+$/, "");
+  function normalizeThemeDomainPattern(rawInput) {
+    const trimmed = String(rawInput || "").trim().toLowerCase();
+    if (!trimmed) {
+      return { rawPattern: "", baseHost: "", isWildcard: false, registrableDomain: "" };
     }
-
-    if (!raw) return "";
-
-    if (raw === "localhost" || /^(?:\d{1,3}\.){3}\d{1,3}$/.test(raw) || raw.includes(":")) {
-      return raw;
-    }
-
-    const parts = raw.split(".").filter(Boolean);
-    if (parts.length <= 2) {
-      return parts.join(".");
-    }
-
-    const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
-    const isMultiPart = MULTI_PART_SLD.has(lastTwo) ||
-      (parts[parts.length - 1].length === 2 && parts[parts.length - 2].length <= 3 && /^[a-z]+$/.test(lastTwo));
-
-    if (isMultiPart && parts.length >= 3) {
-      return parts.slice(-3).join(".");
-    }
-
-    return parts.slice(-2).join(".");
+    const isWildcard = /^(?:[a-z][a-z0-9+.-]*:\/\/)?\*\./i.test(trimmed);
+    const strippedWildcard = trimmed
+      .replace(/^([a-z][a-z0-9+.-]*:\/\/)\*\./i, "$1")
+      .replace(/^\*\./, "");
+    const rawHost = normalizeHostname(strippedWildcard);
+    const baseHost = stripWwwPrefix(rawHost);
+    const registrableDomain = deriveRegistrableDomain(baseHost || rawHost);
+    const rawPattern = baseHost ? (isWildcard ? `*.${baseHost}` : baseHost) : "";
+    return {
+      rawPattern,
+      baseHost,
+      isWildcard,
+      registrableDomain
+    };
   }
 
   function makeStorageKeyForTheme(themeId) {
@@ -1785,13 +2024,16 @@
       throw new Error("Invalid domain theme payload.");
     }
     const id = String(themeData.id || `theme_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-    const domain = deriveRegistrableDomain(themeData.domain || themeData.displayName || "custom");
+    const parsedDomain = normalizeThemeDomainPattern(themeData.domainPattern || themeData.domain || themeData.displayName || "custom");
+    const domain = parsedDomain.registrableDomain || deriveRegistrableDomain(themeData.domain || themeData.displayName || "custom");
+    const domainPattern = parsedDomain.rawPattern || domain;
     const key = makeStorageKeyForTheme(id);
 
     const record = {
       id,
       domain,
-      displayName: String(themeData.displayName || domain || "Custom Theme").trim(),
+      domainPattern,
+      displayName: String(themeData.displayName || domainPattern || domain || "Custom Theme").trim(),
       defaultStyles: {
         opacity: Math.max(0, Math.min(100, Number(themeData.defaultStyles?.opacity ?? 85))),
         brightness: Number(themeData.defaultStyles?.brightness ?? 100),
@@ -1827,6 +2069,7 @@
     indexMap[id] = {
       id,
       domain,
+      domainPattern,
       displayName: record.displayName,
       assignedSiteCount: record.assignedSites.length,
       updatedAt: record.updatedAt
@@ -1935,26 +2178,110 @@
     });
   }
 
+  /**
+   * Score how specifically a Domain Theme matches a target site identity.
+   * Priority order (highest specificity wins):
+   * 1. Exact origin in `theme.assignedSites` (1000)
+   * 2. Exact hostname in `theme.assignedSites` (900)
+   * 3. Wildcard pattern in `theme.assignedSites` (800 + labelDepth * 10)
+   * 4. Exact host / `www.`-normalized host match on `domainPattern` / `domain` (700 + labelDepth * 10)
+   * 5. Subdomain inheritance match on `domainPattern` / `domain` (500 + labelDepth * 10),
+   *    so `*.app.example.com` (depth 3 -> 530) beats `*.example.com` (depth 2 -> 520).
+   */
+  function scoreThemeMatchForIdentity(theme, identity) {
+    if (!theme || typeof theme !== "object" || !identity) {
+      return { matches: false, specificity: 0, matchType: "none" };
+    }
+    const pageOrigin = String(identity.originKey || "").toLowerCase();
+    const pageHost = normalizeHostname(identity.hostname || "");
+    const pageCanonical = stripWwwPrefix(pageHost);
+    let best = { matches: false, specificity: 0, matchType: "none" };
+
+    const consider = (specificity, matchType) => {
+      if (specificity > best.specificity) {
+        best = { matches: true, specificity, matchType };
+      }
+    };
+
+    if (Array.isArray(theme.assignedSites)) {
+      for (const rawEntry of theme.assignedSites) {
+        const entry = String(rawEntry || "").trim().toLowerCase();
+        if (!entry) continue;
+        if (entry === pageOrigin) {
+          consider(1000, "assigned-origin");
+          continue;
+        }
+        const entryPattern = normalizeThemeDomainPattern(entry);
+        if (!entryPattern.baseHost || isBarePublicSuffix(entryPattern.baseHost)) continue;
+        if (entryPattern.isWildcard) {
+          if (!isIpOrLocalhostHost(pageHost) && !isIpOrLocalhostHost(entryPattern.baseHost)) {
+            if (pageHost === entryPattern.baseHost || pageCanonical === entryPattern.baseHost || pageHost.endsWith("." + entryPattern.baseHost)) {
+              const depth = entryPattern.baseHost.split(".").length;
+              consider(800 + depth * 10, "assigned-wildcard");
+            }
+          }
+        } else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(entry)) {
+          // Only bare hostname entries (without an explicit scheme://origin) match across schemes/ports.
+          // Explicit origin URLs like `http://localhost:3000` remain strictly origin-isolated.
+          const entryHost = normalizeHostname(entry);
+          if (entryHost && entryHost === pageHost) {
+            consider(900, "assigned-hostname");
+          }
+        } else {
+          // Explicit scheme://origin entry: allow normalized exact-origin match (e.g. trailing slash/dot)
+          const entryOrigin = deriveSiteIdentity(entry).originKey;
+          if (entryOrigin && entryOrigin === pageOrigin) {
+            consider(1000, "assigned-origin");
+          }
+        }
+      }
+    }
+
+    const pattern = normalizeThemeDomainPattern(theme.domainPattern || theme.domain || "");
+    const allowDomainMatch = theme.autoInheritSubdomains === true || pattern.isWildcard;
+    if (allowDomainMatch && pattern.baseHost && !isBarePublicSuffix(pattern.baseHost)) {
+      if (isIpOrLocalhostHost(pattern.baseHost) || isIpOrLocalhostHost(pageHost)) {
+        if (pageHost === pattern.baseHost) {
+          consider(750, "exact-host");
+        }
+      } else {
+        const depth = pattern.baseHost.split(".").length;
+        if (pageHost === pattern.baseHost || pageCanonical === pattern.baseHost) {
+          consider(700 + depth * 10, "domain-exact");
+        } else if (pageHost.endsWith("." + pattern.baseHost)) {
+          consider(500 + depth * 10, "subdomain-inherit");
+        }
+      }
+    }
+
+    return best;
+  }
+
   async function findThemeForTarget(storageArea, targetUrlOrKey) {
     if (!storageArea) return null;
-    const regDomain = deriveRegistrableDomain(targetUrlOrKey);
     const themes = await listDomainThemes(storageArea);
     if (!themes.length) return null;
 
     const identity = deriveSiteIdentity(targetUrlOrKey);
+    let bestTheme = null;
+    let bestSpecificity = 0;
+    let bestUpdatedAt = -1;
+
     for (const theme of themes) {
-      if (Array.isArray(theme.assignedSites) && theme.assignedSites.includes(identity.originKey)) {
-        return theme;
+      const score = scoreThemeMatchForIdentity(theme, identity);
+      if (!score.matches) continue;
+      const updatedAt = Number(theme.updatedAt || 0);
+      if (
+        score.specificity > bestSpecificity ||
+        (score.specificity === bestSpecificity && updatedAt > bestUpdatedAt)
+      ) {
+        bestTheme = theme;
+        bestSpecificity = score.specificity;
+        bestUpdatedAt = updatedAt;
       }
     }
 
-    for (const theme of themes) {
-      if (theme.autoInheritSubdomains && theme.domain === regDomain) {
-        return theme;
-      }
-    }
-
-    return null;
+    return bestTheme;
   }
 
   function resolveEffectiveConfig(siteConfig, domainTheme, globalSettings = {}) {
@@ -2455,7 +2782,13 @@
     createBoundedBlobSenderSession,
     createBoundedBlobReceiverSession,
     deriveSiteIdentity,
+    normalizeHostname,
+    stripWwwPrefix,
+    isIpOrLocalhostHost,
     deriveRegistrableDomain,
+    parseDomainInfo,
+    normalizeThemeDomainPattern,
+    scoreThemeMatchForIdentity,
     makeStorageKeyForTheme,
     listDomainThemes,
     getDomainTheme,
