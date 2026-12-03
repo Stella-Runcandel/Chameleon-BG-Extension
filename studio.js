@@ -2808,7 +2808,10 @@
     document.getElementById("btnStudioThemeToggle")?.addEventListener("click", () => applyStudioTheme(studioThemeMode === "dark" ? "light" : "dark"));
     document.getElementById("btnHeaderSupport")?.addEventListener("click", () => {
       switchStudioView("settings");
-      requestAnimationFrame(() => document.getElementById("settingsSupportCard")?.scrollIntoView({ block: "center", behavior: "smooth" }));
+      requestAnimationFrame(() => {
+        setActiveSettingsNav("settings-support");
+        document.getElementById("settingsSupportCard")?.scrollIntoView({ block: "center", behavior: "smooth" });
+      });
     });
     document.getElementById("setStudioThemeMode")?.addEventListener("change", (event) => applyStudioTheme(event.target.value));
     for (const [id, view] of [["editorTabAreas", "areas"], ["editorTabAppearance", "appearance"]]) {
