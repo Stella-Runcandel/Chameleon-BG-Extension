@@ -1012,6 +1012,202 @@
     return { x, y, w, h };
   }
 
+  const DOM3D_SKIP_TAGS = new Set([
+    "SCRIPT", "STYLE", "NOSCRIPT", "META", "LINK", "HEAD", "TITLE",
+    "BR", "WBR", "TEMPLATE", "BASE", "PARAM", "SOURCE", "TRACK", "OPTION"
+  ]);
+
+  function extractDirectTextSnippet(el, maxLen = 56) {
+    if (!el) return "";
+    let direct = "";
+    for (let i = 0; i < el.childNodes.length; i++) {
+      const child = el.childNodes[i];
+      if (child.nodeType === 3) {
+        const piece = (child.nodeValue || "").replace(/\s+/g, " ").trim();
+        if (piece) {
+          direct = direct ? `${direct} ${piece}` : piece;
+          if (direct.length >= maxLen) break;
+        }
+      }
+    }
+    if (!direct && el.children && el.children.length === 0) {
+      direct = (el.textContent || "").replace(/\s+/g, " ").trim();
+    }
+    return truncateText(direct, maxLen);
+  }
+
+  function buildShortDisplaySelector(el) {
+    const tag = (el.tagName || "div").toLowerCase();
+    const id = typeof el.id === "string" ? el.id.trim() : "";
+    const idPart = id ? `#${id.slice(0, 28)}` : "";
+    const classes = Array.from(el.classList || [])
+      .filter((c) => c && !c.startsWith("chameleon-"))
+      .slice(0, 2)
+      .map((c) => `.${c.slice(0, 24)}`)
+      .join("");
+    return `${tag}${idPart}${classes}`;
+  }
+
+  /**
+   * Read-only breadth-first DOM snapshot for the Studio 3D DOM View.
+   * Captures visible structural and interactive elements up to a safe cap,
+   * preserving hierarchy depth, bounding geometry, suitability (Mode A/B/C),
+   * computed colors, and ChameleonBG locators for direct element targeting.
+   */
+  function captureDomTreeSnapshot(rootDoc = document, win = window, options = {}) {
+    const maxNodes = Math.max(50, Math.min(400, Number(options.maxNodes) || 320));
+    const savedComponentsMap = (options && options.savedComponentsMap && typeof options.savedComponentsMap === "object")
+      ? options.savedComponentsMap
+      : {};
+    const body = rootDoc.body || rootDoc.documentElement;
+    const vw = Math.max(win.innerWidth || 1024, 1);
+    const vh = Math.max(win.innerHeight || 768, 1);
+    const scrollX = win.scrollX || win.pageXOffset || 0;
+    const scrollY = win.scrollY || win.pageYOffset || 0;
+    const docEl = rootDoc.documentElement;
+    const docWidth = Math.max(vw, body ? body.scrollWidth : 0, docEl ? docEl.scrollWidth : 0);
+    const docHeight = Math.max(vh, body ? body.scrollHeight : 0, docEl ? docEl.scrollHeight : 0);
+
+    if (!body) {
+      return {
+        ok: true,
+        pageTitle: rootDoc.title || "",
+        url: win.location?.href || "",
+        viewport: { width: vw, height: vh, scrollX, scrollY, docWidth, docHeight },
+        capturedAt: Date.now(),
+        totalVisited: 0,
+        truncated: false,
+        maxDepth: 0,
+        nodes: []
+      };
+    }
+
+    // Resolve saved components once so we can mark already-customized nodes in 3D.
+    const customizedElementToCompId = new Map();
+    if (savedComponentsMap.root_page) {
+      const rp = savedComponentsMap.root_page;
+      if (rp && rp.enabled !== false && ((Array.isArray(rp.playlist) && rp.playlist.length > 0) || rp.mediaId)) {
+        customizedElementToCompId.set(body, "root_page");
+      }
+    }
+    for (const [compId, cfg] of Object.entries(savedComponentsMap)) {
+      if (compId === "root_page" || !cfg || !cfg.locator) continue;
+      const hasMedia = (Array.isArray(cfg.playlist) && cfg.playlist.length > 0) || Boolean(cfg.mediaId);
+      if (!hasMedia && cfg.enabled === false) continue;
+      try {
+        const res = resolveComponentLocator(cfg.locator, rootDoc, win);
+        if (res && res.element && !customizedElementToCompId.has(res.element)) {
+          customizedElementToCompId.set(res.element, compId);
+        }
+      } catch (_) {}
+    }
+
+    const nodes = [];
+    let totalVisited = 0;
+    let truncated = false;
+    let maxDepth = 0;
+    const queue = [{ el: body, parentUid: null, depth: 0 }];
+    let queueIdx = 0;
+
+    while (queueIdx < queue.length) {
+      const current = queue[queueIdx++];
+      const el = current.el;
+      if (!el || el.nodeType !== 1) continue;
+      if (el !== body && isExtensionOwnedElement(el)) continue;
+      const tagUpper = el.tagName ? el.tagName.toUpperCase() : "";
+      if (el !== body && DOM3D_SKIP_TAGS.has(tagUpper)) continue;
+
+      totalVisited++;
+
+      let computed;
+      try {
+        computed = win.getComputedStyle(el);
+      } catch (_) {
+        continue;
+      }
+      if (!computed || computed.display === "none" || computed.visibility === "hidden") continue;
+
+      const rawRect = el.getBoundingClientRect();
+      const isRoot = el === body;
+      const width = isRoot ? Math.max(vw, Math.round(rawRect.width || vw)) : Math.round(rawRect.width);
+      const height = isRoot ? Math.max(vh, Math.round(rawRect.height || vh)) : Math.round(rawRect.height);
+
+      // Skip zero-sized leaf nodes, but still traverse children in case a wrapper has display:contents or positioned children.
+      const hasArea = isRoot || (width >= 4 && height >= 4);
+      let currentUid = current.parentUid;
+      let nextDepth = current.depth;
+
+      if (hasArea) {
+        if (nodes.length >= maxNodes) {
+          truncated = true;
+          break;
+        }
+        currentUid = `n_${nodes.length}`;
+        if (current.depth > maxDepth) maxDepth = current.depth;
+
+        const suitability = assessElementSuitability(el, win);
+        const locator = createComponentLocator(el, win);
+        const matchedCompId = customizedElementToCompId.get(el) || null;
+        const compId = matchedCompId || (isRoot ? "root_page" : locator.id);
+        const classes = Array.from(el.classList || [])
+          .filter((c) => c && !c.startsWith("chameleon-"))
+          .slice(0, 5);
+        const mapRect = isRoot
+          ? { x: 0, y: 0, w: 100, h: 100 }
+          : computeNormalizedMapRect(rawRect, vw, vh);
+
+        nodes.push({
+          uid: currentUid,
+          parentUid: current.parentUid,
+          depth: current.depth,
+          tag: tagUpper.toLowerCase(),
+          id: typeof el.id === "string" ? el.id.trim().slice(0, 64) : "",
+          classes,
+          selector: buildShortDisplaySelector(el),
+          label: isRoot ? "Entire Website" : generateHumanLabel(el, win),
+          category: isRoot ? "Whole Page" : classifyCategory(el),
+          rect: {
+            left: isRoot ? 0 : Math.round(rawRect.left + scrollX),
+            top: isRoot ? 0 : Math.round(rawRect.top + scrollY),
+            width,
+            height,
+            viewportLeft: isRoot ? 0 : Math.round(rawRect.left),
+            viewportTop: isRoot ? 0 : Math.round(rawRect.top)
+          },
+          mapRect,
+          bgColor: computed.backgroundColor || "rgba(0, 0, 0, 0)",
+          textColor: computed.color || "",
+          hasBgImage: Boolean(computed.backgroundImage && computed.backgroundImage !== "none"),
+          zIndex: computed.zIndex && computed.zIndex !== "auto" ? Number(computed.zIndex) || 0 : 0,
+          textSnippet: isRoot ? "" : extractDirectTextSnippet(el, 56),
+          suitability,
+          locator,
+          compId,
+          isCustomized: Boolean(matchedCompId)
+        });
+        nextDepth = current.depth + 1;
+      }
+
+      if (el.children && el.children.length > 0 && nextDepth <= 24) {
+        for (let i = 0; i < el.children.length; i++) {
+          queue.push({ el: el.children[i], parentUid: currentUid, depth: nextDepth });
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      pageTitle: rootDoc.title || "",
+      url: win.location?.href || "",
+      viewport: { width: vw, height: vh, scrollX, scrollY, docWidth, docHeight },
+      capturedAt: Date.now(),
+      totalVisited,
+      truncated,
+      maxDepth,
+      nodes
+    };
+  }
+
   // =========================================================================
   // SAFE SHADOW-DOM VISUAL POINT-AND-SELECT CONTROLLER (ZERO innerHTML)
   // =========================================================================
@@ -1509,6 +1705,7 @@
     scoreCandidateAgainstLocator,
     resolveComponentLocator,
     discoverPageComponents,
+    captureDomTreeSnapshot,
     createVisualSelectionController
   };
 

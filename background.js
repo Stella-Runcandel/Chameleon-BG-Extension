@@ -1680,6 +1680,40 @@ async function handleRuntimeMessage(message, sender) {
       }
     }
 
+    case "CHAMELEON_CAPTURE_DOM_TREE": {
+      if (!isTrustedStudioCommand(sender)) {
+        throw new Error("3D DOM snapshots are available only to ChameleonBG Studio.");
+      }
+      const tabId = Number(message.tabId);
+      if (!Number.isInteger(tabId) || tabId < 0) {
+        return { ok: false, reason: "No active website tab selected." };
+      }
+      const tab = await chrome.tabs.get(tabId);
+      if (!tab || !isInjectableUrl(tab.url)) {
+        return { ok: false, reason: "This browser page cannot be inspected by extensions." };
+      }
+      const state = await getSiteRuntimeState(tab.url);
+      if (!state.allowed) {
+        return { ok: false, reason: state.reason || "Enable ChameleonBG on this website first." };
+      }
+      const injection = await maybeInjectAuthorizedTab(tab);
+      const agentReady = Boolean(injection.injected || (injection.alreadyLoaded && injection.acknowledged !== false));
+      if (!agentReady) {
+        return { ok: false, reason: injection.error || "Reload the website tab and try again." };
+      }
+      const maxNodes = Math.max(50, Math.min(400, Number(message.maxNodes) || 320));
+      let snap = null;
+      try {
+        snap = await chrome.tabs.sendMessage(tabId, { type: "CHAMELEON_CAPTURE_DOM_TREE", maxNodes });
+      } catch (err) {
+        return { ok: false, reason: err?.message || "Could not reach the target tab. Reload it and try again." };
+      }
+      if (!snap || snap.ok === false) {
+        return { ok: false, reason: snap?.error || "Could not capture the live DOM tree." };
+      }
+      return snap;
+    }
+
     case "CHAMELEON_CLAIM_AUDIO_FOCUS": {
       const tabId = (sender && sender.tab) ? sender.tab.id : Number(message.tabId);
       const compId = typeof message.compId === "string" ? message.compId : "";
