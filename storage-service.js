@@ -2220,11 +2220,18 @@
               consider(800 + depth * 10, "assigned-wildcard");
             }
           }
-        } else {
+        } else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(entry)) {
+          // Only bare hostname entries (without an explicit scheme://origin) match across schemes/ports.
+          // Explicit origin URLs like `http://localhost:3000` remain strictly origin-isolated.
           const entryHost = normalizeHostname(entry);
           if (entryHost && entryHost === pageHost) {
-            // Bare hostname or matching host with different scheme/port
             consider(900, "assigned-hostname");
+          }
+        } else {
+          // Explicit scheme://origin entry: allow normalized exact-origin match (e.g. trailing slash/dot)
+          const entryOrigin = deriveSiteIdentity(entry).originKey;
+          if (entryOrigin && entryOrigin === pageOrigin) {
+            consider(1000, "assigned-origin");
           }
         }
       }

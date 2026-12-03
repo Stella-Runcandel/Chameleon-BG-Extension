@@ -1662,11 +1662,26 @@ async function runUnitTests() {
     const resBob = await StorageService.getSiteConfigForTarget(mockStorage, "https://bob.github.io/");
     assert.strictEqual(resBob.domainTheme, null, "alice.github.io theme must never leak onto bob.github.io");
 
-    // autoInheritSubdomains: false only matches assignedSites
+    // autoInheritSubdomains: false only matches assignedSites (with strict origin isolation for scheme:// entries)
     const resOnlyStrict = await StorageService.getSiteConfigForTarget(mockStorage, "https://only.strict.org/");
     assert.strictEqual(resOnlyStrict.domainTheme?.id, "theme_no_inherit");
+    const resOnlyStrictHttp = await StorageService.getSiteConfigForTarget(mockStorage, "http://only.strict.org/");
+    assert.strictEqual(resOnlyStrictHttp.domainTheme, null, "Explicit https:// origin in assignedSites must not match http://");
+    const resOnlyStrictPort = await StorageService.getSiteConfigForTarget(mockStorage, "https://only.strict.org:8443/");
+    assert.strictEqual(resOnlyStrictPort.domainTheme, null, "Explicit origin in assignedSites must not match a different port");
     const resOtherStrict = await StorageService.getSiteConfigForTarget(mockStorage, "https://other.strict.org/");
     assert.strictEqual(resOtherStrict.domainTheme, null);
+
+    // Explicit origin in assignedSites for localhost:3000 must not leak onto localhost:8080
+    await StorageService.saveDomainTheme(mockStorage, {
+      id: "theme_local_3000",
+      domain: "localhost",
+      displayName: "Local 3000",
+      assignedSites: ["http://localhost:3000"],
+      autoInheritSubdomains: false
+    });
+    assert.strictEqual((await StorageService.getSiteConfigForTarget(mockStorage, "http://localhost:3000/app")).domainTheme?.id, "theme_local_3000");
+    assert.strictEqual((await StorageService.getSiteConfigForTarget(mockStorage, "http://localhost:8080/app")).domainTheme, null, "http://localhost:3000 must not match http://localhost:8080");
 
     // AccessControl wildcard, port, trailing dot, and subdomain permission patterns
     assert.strictEqual(AccessControl.hostPermissionPatternCovers("http://localhost/*", "http://localhost:3000/*"), true);
