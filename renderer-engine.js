@@ -29,7 +29,13 @@
       top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important;
       width: 100% !important; height: 100% !important;
       pointer-events: none !important; z-index: -1 !important;
-      overflow: hidden !important; border-radius: inherit !important;
+      overflow: clip !important; border-radius: inherit !important;
+      margin: 0 !important; padding: 0 !important; border: none !important; box-sizing: border-box !important;
+    }
+    .chameleon-bg-sticky-stage {
+      position: sticky !important; top: 0 !important; left: 0 !important;
+      width: 100% !important; height: 100% !important;
+      pointer-events: none !important; overflow: hidden !important; border-radius: inherit !important;
       margin: 0 !important; padding: 0 !important; border: none !important; box-sizing: border-box !important;
     }
     .chameleon-bg-layer-wrap[data-chameleon-mode="mode-a"] {
@@ -40,10 +46,6 @@
       position: absolute !important; top: 0 !important; left: 0 !important;
       width: 100% !important; height: 100% !important;
       pointer-events: none !important; margin: 0 !important; padding: 0 !important; border: none !important;
-    }
-    [data-chameleon-text-contrast="dynamic-invert"] {
-      color: var(--chameleon-fg-primary, #f8fafc) !important;
-      text-shadow: var(--chameleon-fg-shadow, 0 1px 2px rgba(2, 6, 23, 0.9), 0 0 8px rgba(2, 6, 23, 0.55)) !important;
     }
     [data-chameleon-text-contrast="dynamic-invert"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, div, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable="true"]):not([contenteditable="true"] *) {
       color: var(--chameleon-fg-primary, #f8fafc) !important;
@@ -532,11 +534,30 @@
 
     function syncLayerGeometry(layer) {
       if (!layer || !layer.targetEl || !layer.wrapEl || layer.mode !== "mode-b") return;
-      const sh = Math.max(layer.targetEl.scrollHeight || 0, layer.targetEl.clientHeight || 0);
-      if (sh > 0 && layer.targetEl.scrollHeight > layer.targetEl.clientHeight * 1.05) {
+      const ownerWin = layer.ownerWin || win;
+      const viewportH = Math.max(120, Number(ownerWin?.innerHeight) || 900);
+      const clientH = Math.max(0, Number(layer.targetEl.clientHeight) || 0);
+      const scrollH = Math.max(0, Number(layer.targetEl.scrollHeight) || 0);
+      const sh = Math.max(scrollH, clientH);
+
+      if (sh > 0 && scrollH > clientH * 1.05) {
         layer.wrapEl.style.setProperty("height", `${sh}px`, "important");
       } else {
         layer.wrapEl.style.setProperty("height", "100%", "important");
+      }
+
+      // Pin the inner sticky stage to the visible panel/viewport height so background
+      // images and videos never zoom in progressively as long pages or chat threads grow.
+      if (layer.stageEl) {
+        if (clientH > 0 && scrollH > clientH * 1.05) {
+          const visibleH = Math.max(120, Math.round(Math.min(clientH, viewportH)));
+          layer.stageEl.style.setProperty("height", `${visibleH}px`, "important");
+        } else if (clientH > viewportH * 1.05) {
+          const visibleH = Math.max(120, Math.round(viewportH));
+          layer.stageEl.style.setProperty("height", `${visibleH}px`, "important");
+        } else {
+          layer.stageEl.style.setProperty("height", "100%", "important");
+        }
       }
     }
 
@@ -1028,13 +1049,19 @@
         wrapEl.setAttribute("data-chameleon-mode", mode);
         wrapEl.setAttribute("data-chameleon-comp-id", compId);
 
+        const stageEl = ownerDoc.createElement("div");
+        stageEl.className = "chameleon-bg-sticky-stage";
+        stageEl.setAttribute("data-chameleon-owned", "true");
+
         const tintEl = ownerDoc.createElement("div");
         tintEl.className = "chameleon-bg-tint";
         tintEl.setAttribute("data-chameleon-owned", "true");
-        wrapEl.appendChild(tintEl);
+        stageEl.appendChild(tintEl);
+        wrapEl.appendChild(stageEl);
 
         targetEl.insertBefore(wrapEl, targetEl.firstChild);
         layer.wrapEl = wrapEl;
+        layer.stageEl = stageEl;
         layer.tintEl = tintEl;
 
         if (sharedIntersectionObserver) {
@@ -1107,6 +1134,17 @@
           setRecordedInlineStyle(targetEl, "isolation", "isolate", "important", compId);
         }
         syncLayerGeometry(layer);
+        if (!layer.scrollSyncHandler && typeof targetEl.addEventListener === "function") {
+          layer.scrollSyncHandler = () => {
+            if (layer.videoState === "disposed" || !layer.targetEl) return;
+            const curScrollH = Number(layer.targetEl.scrollHeight) || 0;
+            if (curScrollH !== layer.lastSyncedScrollHeight) {
+              layer.lastSyncedScrollHeight = curScrollH;
+              syncLayerGeometry(layer);
+            }
+          };
+          targetEl.addEventListener("scroll", layer.scrollSyncHandler, { passive: true });
+        }
       }
     }
 
@@ -1204,12 +1242,17 @@
           wrapEl.setAttribute("data-chameleon-owned", "true");
           wrapEl.setAttribute("data-chameleon-mode", "mode-b");
           wrapEl.setAttribute("data-chameleon-comp-id", layer.compId);
+          const stageEl = ownerDoc.createElement("div");
+          stageEl.className = "chameleon-bg-sticky-stage";
+          stageEl.setAttribute("data-chameleon-owned", "true");
           const tintEl = ownerDoc.createElement("div");
           tintEl.className = "chameleon-bg-tint";
           tintEl.setAttribute("data-chameleon-owned", "true");
-          wrapEl.appendChild(tintEl);
+          stageEl.appendChild(tintEl);
+          wrapEl.appendChild(stageEl);
           layer.targetEl.insertBefore(wrapEl, layer.targetEl.firstChild);
           layer.wrapEl = wrapEl;
+          layer.stageEl = stageEl;
           layer.tintEl = tintEl;
           configureHostElementForMode(layer);
         }
@@ -1328,7 +1371,7 @@
           });
         };
 
-        layer.wrapEl.insertBefore(videoEl, layer.tintEl);
+        (layer.stageEl || layer.wrapEl).insertBefore(videoEl, layer.tintEl);
         layer.mediaEl = videoEl;
         layer.videoEl = videoEl;
         if (videoPlaybackManager) {
@@ -1582,7 +1625,7 @@
         }
 
         layer.videoState = "paused";
-        layer.wrapEl.insertBefore(divEl, layer.tintEl);
+        (layer.stageEl || layer.wrapEl).insertBefore(divEl, layer.tintEl);
         layer.mediaEl = divEl;
         layer.videoEl = null;
       }
@@ -2042,6 +2085,10 @@
         }
         if (sharedResizeObserver) {
           try { sharedResizeObserver.unobserve(layer.targetEl); } catch (_) {}
+        }
+        if (layer.scrollSyncHandler && typeof layer.targetEl.removeEventListener === "function") {
+          try { layer.targetEl.removeEventListener("scroll", layer.scrollSyncHandler); } catch (_) {}
+          layer.scrollSyncHandler = null;
         }
         layer.targetEl.removeAttribute("data-chameleon-text-contrast");
         layer.targetEl.removeAttribute("data-chameleon-fg-polarity");
