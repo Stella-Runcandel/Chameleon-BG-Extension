@@ -53,15 +53,55 @@
   transition: background-color 0.2s ease !important;
 }
 
-/* Experimental: Dynamic pixel-level contrasting text (Windows inverted cursor style).
-   White text with mix-blend-mode: difference turns dark over bright wallpaper/video
-   regions and bright over dark regions in real time without polling. */
-[data-chameleon-text-contrast="dynamic-invert"] :is(h1, h2, h3, h4, h5, h6, p, a, span, li, label, dt, dd, blockquote, td, th, strong, em, small, code):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *) {
-  color: #ffffff !important;
-  mix-blend-mode: difference !important;
-  text-shadow: none !important;
+/* Adaptive High-Contrast Foreground (dynamic-invert):
+   Uses real-time WCAG luminance-adaptive foreground tokens computed from the
+   live background media + visual adjustments + tint, instead of raw
+   mix-blend-mode: difference inversion which collapses on mid-tones. */
+[data-chameleon-text-contrast="dynamic-invert"] {
+  color: var(--chameleon-fg-primary, #f8fafc) !important;
+  text-shadow: var(--chameleon-fg-shadow, 0 1px 2px rgba(2, 6, 23, 0.9), 0 0 8px rgba(2, 6, 23, 0.55)) !important;
 }
 
-[data-chameleon-text-contrast="dynamic-invert"] :is(img, video, canvas, picture, iframe, svg, input, select, textarea):not([data-chameleon-owned="true"]) {
+[data-chameleon-text-contrast="dynamic-invert"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, div, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable="true"]):not([contenteditable="true"] *) {
+  color: var(--chameleon-fg-primary, #f8fafc) !important;
+  text-shadow: var(--chameleon-fg-shadow, 0 1px 2px rgba(2, 6, 23, 0.9), 0 0 8px rgba(2, 6, 23, 0.55)) !important;
+  transition: color 0.35s ease, text-shadow 0.35s ease !important;
+}
+
+[data-chameleon-text-contrast="dynamic-invert"] a:not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not([role="button"]):not([role="button"] *) {
+  color: var(--chameleon-fg-link, #93c5fd) !important;
+  text-shadow: var(--chameleon-fg-shadow, 0 1px 2px rgba(2, 6, 23, 0.9), 0 0 8px rgba(2, 6, 23, 0.55)) !important;
+  transition: color 0.35s ease, text-shadow 0.35s ease !important;
+}
+
+/* Force-light mode: crisp white text + dark shadow over transparent surfaces,
+   preserving native styling inside opaque cards, popovers, buttons, and inputs. */
+[data-chameleon-text-contrast="force-light"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, div, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable="true"]):not([contenteditable="true"] *) {
+  color: #f8fafc !important;
+  text-shadow: 0 1px 3px rgba(2, 6, 23, 0.92), 0 0 10px rgba(2, 6, 23, 0.62) !important;
+}
+
+[data-chameleon-text-contrast="force-light"] a:not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not([role="button"]):not([role="button"] *) {
+  color: #93c5fd !important;
+  text-shadow: 0 1px 3px rgba(2, 6, 23, 0.92), 0 0 10px rgba(2, 6, 23, 0.62) !important;
+}
+
+/* Soft dark shadow (best for light text) */
+[data-chameleon-text-contrast="auto-shadow"] :is(h1, h2, h3, h4, h5, h6, p, a, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select) {
+  text-shadow: 0 1px 3px rgba(2, 6, 23, 0.88), 0 0 10px rgba(2, 6, 23, 0.55) !important;
+}
+
+/* Soft light glow (best for dark text) */
+[data-chameleon-text-contrast="light-halo"] :is(h1, h2, h3, h4, h5, h6, p, a, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select) {
+  text-shadow: 0 1px 3px rgba(255, 255, 255, 0.95), 0 0 10px rgba(255, 255, 255, 0.72) !important;
+}
+
+/* Never distort or alter media / embedded controls */
+[data-chameleon-text-contrast] :is(img, video, canvas, picture, iframe, svg, input, select, textarea):not([data-chameleon-owned="true"]) {
   mix-blend-mode: normal !important;
+}
+
+/* Preserve crisp native text inside opaque UI surfaces (cards, popovers, solid buttons, chat bubbles) */
+[data-chameleon-text-contrast] [data-chameleon-opaque-surface] {
+  text-shadow: none !important;
 }
