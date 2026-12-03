@@ -30,7 +30,12 @@
     </div>
 
     <div class="topbar-right">
-      <button type="button" class="btn" id="btnHeaderSupport" aria-label="Support ChameleonBG" title="Support ChameleonBG" hidden>☕</button>
+      <button type="button" class="btn btn-header-support" id="btnHeaderSupport" aria-label="Support ChameleonBG on Patreon" title="Support ChameleonBG on Patreon" hidden>
+        <svg class="patreon-icon" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <rect x="2.5" y="3" width="4" height="18" rx="1.2"></rect>
+          <circle cx="15" cy="9.5" r="6.5"></circle>
+        </svg>
+      </button>
       <button type="button" class="btn studio-theme-toggle" id="btnStudioThemeToggle" aria-label="Switch to light mode" aria-pressed="false" title="Switch Studio color mode">☀ <span>Light</span></button>
       <button type="button" class="btn btn-video-global-toggle" id="btnPauseBackgroundVideos" data-editor-only="true" aria-pressed="false" title="Pause all ChameleonBG background videos in open authorized tabs">Pause videos</button>
       <label class="autosave-pill" data-editor-only="true" title="Automatically save changes to this website as you edit">
@@ -580,6 +585,16 @@
           <p class="settings-nav-caption settings-nav-caption-spaced">ACCESS &amp; DATA</p>
           <a href="#settings-site-access" class="settings-nav-link" data-settings-target="settings-site-access"><span class="settings-nav-icon">S</span><span>Site Access</span></a>
           <a href="#settings-privacy-data" class="settings-nav-link" data-settings-target="settings-privacy-data"><span class="settings-nav-icon">D</span><span>Privacy &amp; Data</span></a>
+          <p class="settings-nav-caption settings-nav-caption-spaced">SUPPORT</p>
+          <a href="#settings-support" class="settings-nav-link" data-settings-target="settings-support">
+            <span class="settings-nav-icon" aria-hidden="true">
+              <svg class="patreon-icon" width="12" height="12" viewBox="0 0 24 24" fill="currentColor">
+                <rect x="2.5" y="3" width="4" height="18" rx="1.2"></rect>
+                <circle cx="15" cy="9.5" r="6.5"></circle>
+              </svg>
+            </span>
+            <span>Support</span>
+          </a>
         </nav>
 
         <div class="settings-content-column" id="settingsContentColumn">
@@ -607,14 +622,6 @@
                 </select>
               </div>
               <p class="settings-note">Applies to the Studio only. Website backgrounds and saved setups stay as they are.</p>
-            </div>
-            <div class="settings-card" id="settingsSupportCard">
-              <h4>Support ChameleonBG</h4>
-              <p class="settings-note">If you'd like to support development, choose a platform.</p>
-              <div class="settings-inline-actions">
-                <a class="btn support-link" id="btnSupportMe" href="https://ko-fi.com/stellalabs" target="_blank" rel="noopener noreferrer">Support on Ko-fi</a>
-                <a class="btn support-link" id="btnSupportPatreon" href="https://www.patreon.com/cw/Stella_Labs" target="_blank" rel="noopener noreferrer">Support on Patreon</a>
-              </div>
             </div>
           </section>
 
@@ -765,6 +772,28 @@
               <p class="settings-note">Permanently delete all ChameleonBG website customizations, domain themes, and uploaded media files.</p>
               <div class="settings-inline-actions" style="margin-top: 12px;">
                 <button type="button" class="btn" id="btnClearAllData" style="color: #f87171; border-color: rgba(239, 68, 68, 0.4);">Clear All ChameleonBG Data</button>
+              </div>
+            </div>
+          </section>
+
+          <section id="settings-support" class="settings-section" aria-labelledby="settingsSupportHeading">
+            <div class="settings-section-heading">
+              <span class="settings-section-eyebrow">SUPPORT</span>
+              <h3 id="settingsSupportHeading">Support ChameleonBG</h3>
+              <p>ChameleonBG is free and open-source. Optional support helps fund ongoing development.</p>
+            </div>
+            <div class="settings-card settings-support-card" id="settingsSupportCard">
+              <h4>Back development</h4>
+              <p class="settings-note">If you'd like to support development, choose a platform below. Support links only open when you click them.</p>
+              <div class="settings-inline-actions">
+                <a class="btn support-link support-link-patreon" id="btnSupportPatreon" href="https://www.patreon.com/cw/Stella_Labs" target="_blank" rel="noopener noreferrer">
+                  <svg class="patreon-icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <rect x="2.5" y="3" width="4" height="18" rx="1.2"></rect>
+                    <circle cx="15" cy="9.5" r="6.5"></circle>
+                  </svg>
+                  <span>Support on Patreon</span>
+                </a>
+                <a class="btn support-link" id="btnSupportMe" href="https://ko-fi.com/stellalabs" target="_blank" rel="noopener noreferrer">Support on Ko-fi</a>
               </div>
             </div>
           </section>

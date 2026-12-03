@@ -1394,12 +1394,47 @@ input[type="range"] {
   margin-top: 4px;
 }
 
+.btn-header-support {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+}
+
+.patreon-icon {
+  display: block;
+  flex-shrink: 0;
+}
+
 .settings-inline-actions .support-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 7px;
   min-height: 34px;
   text-decoration: none;
+}
+
+.settings-inline-actions .btn.support-link-patreon {
+  color: #f2e9ff;
+  border-color: #9d7bdc;
+  background: #46355f;
+}
+
+.settings-inline-actions .btn.support-link-patreon:hover {
+  background: #594071;
+  border-color: #b496e8;
+}
+
+[data-studio-theme="light"] .settings-inline-actions .btn.support-link-patreon {
+  color: #52307f;
+  border-color: #a37bc8;
+  background: #e8ddf5;
+}
+
+[data-studio-theme="light"] .settings-inline-actions .btn.support-link-patreon:hover {
+  background: #dccbea;
+  border-color: #8f67b8;
 }
 
 .settings-inline-actions .support-link:focus-visible {
