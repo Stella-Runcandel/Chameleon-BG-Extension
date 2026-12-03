@@ -1015,6 +1015,7 @@
         contrastProbeCtx: null,
         cachedMediaRgb: null,
         lastAdaptivePolarity: null,
+        lastAppliedPaletteKey: null,
         baseSurfaceRgb: null,
         activeGradientStr: null
       };
@@ -1681,6 +1682,12 @@
       const palette = selectAdaptiveForegroundPalette(effective.luminance, effective.variance, layer.lastAdaptivePolarity);
       layer.lastAdaptivePolarity = palette.polarity;
 
+      const paletteKey = `${palette.polarity}|${palette.primary}|${palette.secondary}|${palette.link}|${palette.shadow}`;
+      if (layer.lastAppliedPaletteKey === paletteKey && layer.targetEl.getAttribute("data-chameleon-fg-polarity") === palette.polarity) {
+        return;
+      }
+      layer.lastAppliedPaletteKey = paletteKey;
+
       layer.targetEl.setAttribute("data-chameleon-fg-polarity", palette.polarity);
       setRecordedInlineStyle(layer.targetEl, "--chameleon-fg-primary", palette.primary, "", layer.compId);
       setRecordedInlineStyle(layer.targetEl, "--chameleon-fg-secondary", palette.secondary, "", layer.compId);
@@ -1714,6 +1721,7 @@
         layer.adaptiveContrastTimer = null;
       }
       layer.lastAdaptivePolarity = null;
+      layer.lastAppliedPaletteKey = null;
       if (layer.targetEl) {
         layer.targetEl.removeAttribute("data-chameleon-fg-polarity");
         for (const prop of ADAPTIVE_FG_PROPS) {
@@ -1790,8 +1798,15 @@
       const ownerWin = layer.ownerWin || win;
       if (!layer.opaqueSurfaceObserver && ownerWin && typeof ownerWin.MutationObserver === "function") {
         try {
-          layer.opaqueSurfaceObserver = new ownerWin.MutationObserver(() => {
+          layer.opaqueSurfaceObserver = new ownerWin.MutationObserver((mutations) => {
             if (layer.videoState === "disposed") return;
+            const hasRelevantMutation = Array.isArray(mutations) && mutations.some((m) => {
+              if (!m || !m.target) return false;
+              if (m.target === layer.targetEl && m.type === "attributes") return false;
+              if (typeof m.target.hasAttribute === "function" && m.target.hasAttribute("data-chameleon-owned")) return false;
+              return true;
+            });
+            if (!hasRelevantMutation) return;
             if (layer.opaqueSurfaceScanTimer) clearTimeout(layer.opaqueSurfaceScanTimer);
             layer.opaqueSurfaceScanTimer = setTimeout(() => {
               layer.opaqueSurfaceScanTimer = null;
