@@ -56,12 +56,9 @@
 /* Adaptive High-Contrast Foreground (dynamic-invert):
    Uses real-time WCAG luminance-adaptive foreground tokens computed from the
    live background media + visual adjustments + tint, instead of raw
-   mix-blend-mode: difference inversion which collapses on mid-tones. */
-[data-chameleon-text-contrast="dynamic-invert"] {
-  color: var(--chameleon-fg-primary, #f8fafc) !important;
-  text-shadow: var(--chameleon-fg-shadow, 0 1px 2px rgba(2, 6, 23, 0.9), 0 0 8px rgba(2, 6, 23, 0.55)) !important;
-}
-
+   mix-blend-mode: difference inversion which collapses on mid-tones.
+   Intentionally avoids setting color/text-shadow on the root container itself
+   so opaque white/dark host surfaces do not inherit mismatched text color. */
 [data-chameleon-text-contrast="dynamic-invert"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, div, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable="true"]):not([contenteditable="true"] *) {
   color: var(--chameleon-fg-primary, #f8fafc) !important;
   text-shadow: var(--chameleon-fg-shadow, 0 1px 2px rgba(2, 6, 23, 0.9), 0 0 8px rgba(2, 6, 23, 0.55)) !important;
@@ -102,6 +99,7 @@
 }
 
 /* Preserve crisp native text inside opaque UI surfaces (cards, popovers, solid buttons, chat bubbles) */
-[data-chameleon-text-contrast] [data-chameleon-opaque-surface] {
+[data-chameleon-text-contrast] [data-chameleon-opaque-surface],
+[data-chameleon-text-contrast] [data-chameleon-opaque-surface] * {
   text-shadow: none !important;
 }

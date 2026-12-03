@@ -69,7 +69,8 @@
     [data-chameleon-text-contrast="light-halo"] :is(h1, h2, h3, h4, h5, h6, p, a, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select) {
       text-shadow: 0 1px 3px rgba(255, 255, 255, 0.95), 0 0 10px rgba(255, 255, 255, 0.72) !important;
     }
-    [data-chameleon-text-contrast] [data-chameleon-opaque-surface] {
+    [data-chameleon-text-contrast] [data-chameleon-opaque-surface],
+    [data-chameleon-text-contrast] [data-chameleon-opaque-surface] * {
       text-shadow: none !important;
     }
   `;
@@ -1752,10 +1753,25 @@
       if (!ownerWin || typeof ownerWin.getComputedStyle !== "function") return;
 
       const nextOpaque = new Set();
-      const candidates = layer.targetEl.querySelectorAll(
-        "div, section, article, aside, nav, header, footer, form, dialog, ul, li, button, a, label, span, p, pre, code, blockquote, table, tr, td, th"
+      // Scan major structural containers first (including <main>) so large opaque page
+      // sections are always protected before hitting the per-pass element cap.
+      const structural = layer.targetEl.querySelectorAll(
+        "main, header, footer, nav, aside, section, article, dialog, form, details, figure, fieldset"
       );
-      const limit = Math.min(candidates.length, 600);
+      const secondary = layer.targetEl.querySelectorAll(
+        "div, ul, li, button, a, label, span, p, pre, code, blockquote, table, tr, td, th"
+      );
+      const seen = new Set();
+      const candidates = [];
+      for (let i = 0; i < structural.length; i++) {
+        const el = structural[i];
+        if (!seen.has(el)) { seen.add(el); candidates.push(el); }
+      }
+      for (let i = 0; i < secondary.length && candidates.length < 1200; i++) {
+        const el = secondary[i];
+        if (!seen.has(el)) { seen.add(el); candidates.push(el); }
+      }
+      const limit = Math.min(candidates.length, 1200);
       for (let i = 0; i < limit; i++) {
         const el = candidates[i];
         if (!el || el.nodeType !== 1) continue;
