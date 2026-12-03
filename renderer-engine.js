@@ -41,7 +41,202 @@
       width: 100% !important; height: 100% !important;
       pointer-events: none !important; margin: 0 !important; padding: 0 !important; border: none !important;
     }
+    [data-chameleon-text-contrast="dynamic-invert"] {
+      color: var(--chameleon-fg-primary, #f8fafc) !important;
+      text-shadow: var(--chameleon-fg-shadow, 0 1px 2px rgba(2, 6, 23, 0.9), 0 0 8px rgba(2, 6, 23, 0.55)) !important;
+    }
+    [data-chameleon-text-contrast="dynamic-invert"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, div, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable="true"]):not([contenteditable="true"] *) {
+      color: var(--chameleon-fg-primary, #f8fafc) !important;
+      text-shadow: var(--chameleon-fg-shadow, 0 1px 2px rgba(2, 6, 23, 0.9), 0 0 8px rgba(2, 6, 23, 0.55)) !important;
+      transition: color 0.35s ease, text-shadow 0.35s ease !important;
+    }
+    [data-chameleon-text-contrast="dynamic-invert"] a:not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not([role="button"]):not([role="button"] *) {
+      color: var(--chameleon-fg-link, #93c5fd) !important;
+      text-shadow: var(--chameleon-fg-shadow, 0 1px 2px rgba(2, 6, 23, 0.9), 0 0 8px rgba(2, 6, 23, 0.55)) !important;
+      transition: color 0.35s ease, text-shadow 0.35s ease !important;
+    }
+    [data-chameleon-text-contrast="force-light"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, div, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable="true"]):not([contenteditable="true"] *) {
+      color: #f8fafc !important;
+      text-shadow: 0 1px 3px rgba(2, 6, 23, 0.92), 0 0 10px rgba(2, 6, 23, 0.62) !important;
+    }
+    [data-chameleon-text-contrast="force-light"] a:not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not([role="button"]):not([role="button"] *) {
+      color: #93c5fd !important;
+      text-shadow: 0 1px 3px rgba(2, 6, 23, 0.92), 0 0 10px rgba(2, 6, 23, 0.62) !important;
+    }
+    [data-chameleon-text-contrast="auto-shadow"] :is(h1, h2, h3, h4, h5, h6, p, a, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select) {
+      text-shadow: 0 1px 3px rgba(2, 6, 23, 0.88), 0 0 10px rgba(2, 6, 23, 0.55) !important;
+    }
+    [data-chameleon-text-contrast="light-halo"] :is(h1, h2, h3, h4, h5, h6, p, a, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select) {
+      text-shadow: 0 1px 3px rgba(255, 255, 255, 0.95), 0 0 10px rgba(255, 255, 255, 0.72) !important;
+    }
+    [data-chameleon-text-contrast] [data-chameleon-opaque-surface] {
+      text-shadow: none !important;
+    }
   `;
+
+  // =========================================================================
+  // WCAG 2.1 LUMINANCE, COMPOSITING & ADAPTIVE FOREGROUND PALETTE HELPERS
+  // =========================================================================
+  function parseCssColorToRgba(colorStr) {
+    if (!colorStr || typeof colorStr !== "string") return null;
+    const raw = colorStr.trim().toLowerCase();
+    if (!raw || raw === "transparent" || raw === "none" || raw === "inherit") return null;
+
+    if (raw.startsWith("#")) {
+      const hex = raw.slice(1);
+      if (hex.length === 3 || hex.length === 4) {
+        const r = parseInt(hex[0] + hex[0], 16);
+        const g = parseInt(hex[1] + hex[1], 16);
+        const b = parseInt(hex[2] + hex[2], 16);
+        const a = hex.length === 4 ? parseInt(hex[3] + hex[3], 16) / 255 : 1;
+        if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+          return { r, g, b, a: Number.isFinite(a) ? a : 1 };
+        }
+      } else if (hex.length === 6 || hex.length === 8) {
+        const r = parseInt(hex.slice(0, 2), 16);
+        const g = parseInt(hex.slice(2, 4), 16);
+        const b = parseInt(hex.slice(4, 6), 16);
+        const a = hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1;
+        if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+          return { r, g, b, a: Number.isFinite(a) ? a : 1 };
+        }
+      }
+      return null;
+    }
+
+    const rgbMatch = raw.match(/^rgba?\(\s*([0-9.]+)[,\s]+([0-9.]+)[,\s]+([0-9.]+)(?:[\s,/]+([0-9.]+)(%?))?\s*\)$/);
+    if (rgbMatch) {
+      const r = Math.max(0, Math.min(255, parseFloat(rgbMatch[1])));
+      const g = Math.max(0, Math.min(255, parseFloat(rgbMatch[2])));
+      const b = Math.max(0, Math.min(255, parseFloat(rgbMatch[3])));
+      let a = 1;
+      if (rgbMatch[4] !== undefined) {
+        a = parseFloat(rgbMatch[4]);
+        if (rgbMatch[5] === "%") a /= 100;
+        a = Math.max(0, Math.min(1, a));
+      }
+      return { r, g, b, a };
+    }
+
+    return null;
+  }
+
+  function computeRelativeLuminance(r, g, b) {
+    const toLinear = (c) => {
+      const s = Math.max(0, Math.min(255, Number(c) || 0)) / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+  }
+
+  function computeContrastRatio(lumA, lumB) {
+    const lighter = Math.max(Number(lumA) || 0, Number(lumB) || 0);
+    const darker = Math.min(Number(lumA) || 0, Number(lumB) || 0);
+    return (lighter + 0.05) / (darker + 0.05);
+  }
+
+  function extractGradientAverageRgb(gradientStr) {
+    if (!gradientStr || typeof gradientStr !== "string") return null;
+    const tokens = gradientStr.match(/#[0-9a-fA-F]{3,8}|rgba?\([^)]+\)/g);
+    if (!tokens || tokens.length === 0) return null;
+
+    let sumR = 0;
+    let sumG = 0;
+    let sumB = 0;
+    const lums = [];
+    for (const token of tokens) {
+      const parsed = parseCssColorToRgba(token);
+      if (!parsed) continue;
+      sumR += parsed.r;
+      sumG += parsed.g;
+      sumB += parsed.b;
+      lums.push(computeRelativeLuminance(parsed.r, parsed.g, parsed.b));
+    }
+    if (lums.length === 0) return null;
+
+    const avgLum = lums.reduce((acc, v) => acc + v, 0) / lums.length;
+    const meanSq = lums.reduce((acc, v) => acc + Math.pow(v - avgLum, 2), 0) / lums.length;
+    return {
+      r: sumR / lums.length,
+      g: sumG / lums.length,
+      b: sumB / lums.length,
+      variance: Math.sqrt(meanSq)
+    };
+  }
+
+  function compositeLayerEffectiveLuminance(rawSample, cfg = {}, baseRgb = null) {
+    const sample = rawSample || { r: 96, g: 96, b: 112, variance: 0.12 };
+    const base = baseRgb || { r: 248, g: 250, b: 252 };
+
+    const bFactor = Math.max(0, Number(cfg.brightness ?? 100)) / 100;
+    const cFactor = Math.max(0, Number(cfg.contrast ?? 100)) / 100;
+    const adjustChannel = (v) => {
+      let x = (Number(v) || 0) * bFactor;
+      x = (x - 128) * cFactor + 128;
+      return Math.max(0, Math.min(255, x));
+    };
+
+    const mR = adjustChannel(sample.r);
+    const mG = adjustChannel(sample.g);
+    const mB = adjustChannel(sample.b);
+
+    const mediaOpacity = Math.min(100, Math.max(0, Number(cfg.opacity ?? 85))) / 100;
+    let r = mR * mediaOpacity + base.r * (1 - mediaOpacity);
+    let g = mG * mediaOpacity + base.g * (1 - mediaOpacity);
+    let b = mB * mediaOpacity + base.b * (1 - mediaOpacity);
+
+    const tintOpacity = Math.min(95, Math.max(0, Number(cfg.tintOpacity ?? 20))) / 100;
+    const tint = parseCssColorToRgba(cfg.tintColor || "#0f172a") || { r: 15, g: 23, b: 42, a: 1 };
+    const effectiveTintAlpha = tintOpacity * (tint.a ?? 1);
+    r = tint.r * effectiveTintAlpha + r * (1 - effectiveTintAlpha);
+    g = tint.g * effectiveTintAlpha + g * (1 - effectiveTintAlpha);
+    b = tint.b * effectiveTintAlpha + b * (1 - effectiveTintAlpha);
+
+    const effectiveVariance = Math.max(0, Number(sample.variance || 0)) * mediaOpacity * (1 - effectiveTintAlpha);
+    return {
+      r,
+      g,
+      b,
+      luminance: computeRelativeLuminance(r, g, b),
+      variance: effectiveVariance
+    };
+  }
+
+  function selectAdaptiveForegroundPalette(effectiveLuminance, variance = 0, previousPolarity = null) {
+    const lum = Math.max(0, Math.min(1, Number(effectiveLuminance) || 0));
+    const busy = Number(variance) >= 0.08;
+
+    let polarity;
+    if (previousPolarity === "dark") {
+      polarity = lum < 0.46 ? "light" : "dark";
+    } else if (previousPolarity === "light") {
+      polarity = lum > 0.56 ? "dark" : "light";
+    } else {
+      polarity = lum >= 0.52 ? "dark" : "light";
+    }
+
+    if (polarity === "dark") {
+      return {
+        polarity: "dark",
+        primary: "#0f172a",
+        secondary: "#1e293b",
+        link: "#1d4ed8",
+        shadow: busy
+          ? "0 1px 2px rgba(255, 255, 255, 0.96), 0 0 6px rgba(255, 255, 255, 0.85), 0 0 12px rgba(255, 255, 255, 0.68)"
+          : "0 1px 2px rgba(255, 255, 255, 0.88), 0 0 8px rgba(255, 255, 255, 0.58)"
+      };
+    }
+
+    return {
+      polarity: "light",
+      primary: "#f8fafc",
+      secondary: "#e2e8f0",
+      link: "#93c5fd",
+      shadow: busy
+        ? "0 1px 2px rgba(2, 6, 23, 0.94), 0 0 6px rgba(2, 6, 23, 0.78), 0 2px 12px rgba(2, 6, 23, 0.62)"
+        : "0 1px 3px rgba(2, 6, 23, 0.82), 0 0 8px rgba(2, 6, 23, 0.45)"
+    };
+  }
 
   function createBackgroundRenderer(options = {}) {
     const doc = options.document || document;
@@ -180,6 +375,46 @@
         propMap.delete(prop);
       }
 
+      if (propMap.size === 0) {
+        originalStylesMap.delete(el);
+      }
+    }
+
+    function restoreElementInlineStyleProperty(el, prop, filterOwnerCompId = null) {
+      if (!el || !el.style || !prop) return;
+      const propMap = originalStylesMap.get(el);
+      if (!propMap || !propMap.has(prop)) return;
+
+      const entry = propMap.get(prop);
+      if (filterOwnerCompId && entry.ownerCompId && entry.ownerCompId !== filterOwnerCompId) {
+        return;
+      }
+
+      const currentVal = el.style.getPropertyValue(prop);
+      const currentPrio = el.style.getPropertyPriority(prop);
+      const isStillOwnedByChameleon =
+        currentVal === entry.appliedValue && currentPrio === entry.appliedPriority;
+
+      if (isStillOwnedByChameleon) {
+        if (!entry.hadProperty || entry.originalValue === "" || entry.originalValue === null || entry.originalValue === undefined) {
+          el.style.removeProperty(prop);
+        } else {
+          el.style.setProperty(prop, entry.originalValue, entry.originalPriority || "");
+        }
+      } else {
+        restorationConflicts.push({
+          compId: entry.ownerCompId || "unknown",
+          elementTag: (el.tagName || "element").toLowerCase(),
+          elementId: el.id || null,
+          property: prop,
+          originalValue: entry.originalValue,
+          chameleonAppliedValue: entry.appliedValue,
+          websiteCurrentValue: currentVal,
+          action: "preserved-website-mutation"
+        });
+      }
+
+      propMap.delete(prop);
       if (propMap.size === 0) {
         originalStylesMap.delete(el);
       }
@@ -768,7 +1003,20 @@
         selectedOnRefresh: false,
         rotationPendingUntilVideoEnds: false,
         waitingAtEndForRotation: false,
-        softenedAncestors: []
+        softenedAncestors: [],
+        opaqueSurfaceEls: new Set(),
+        hoverOpaqueEls: new Set(),
+        opaqueSurfaceObserver: null,
+        opaqueSurfaceScanTimer: null,
+        opaqueSurfacePointerOverHandler: null,
+        opaqueSurfacePointerOutHandler: null,
+        adaptiveContrastTimer: null,
+        contrastProbeCanvas: null,
+        contrastProbeCtx: null,
+        cachedMediaRgb: null,
+        lastAdaptivePolarity: null,
+        baseSurfaceRgb: null,
+        activeGradientStr: null
       };
 
       if (mode === "mode-a" || mode === "mode-b") {
@@ -801,6 +1049,18 @@
     function configureHostElementForMode(layer) {
       const { compId, targetEl, ownerDoc, ownerWin, mode, config } = layer;
       if (!targetEl) return;
+
+      if (!layer.baseSurfaceRgb && ownerWin && typeof ownerWin.getComputedStyle === "function") {
+        try {
+          const targetBg = parseCssColorToRgba(ownerWin.getComputedStyle(targetEl).backgroundColor);
+          const bodyBg = ownerDoc.body ? parseCssColorToRgba(ownerWin.getComputedStyle(ownerDoc.body).backgroundColor) : null;
+          const docBg = ownerDoc.documentElement ? parseCssColorToRgba(ownerWin.getComputedStyle(ownerDoc.documentElement).backgroundColor) : null;
+          const picked = (targetBg && targetBg.a > 0.15) ? targetBg : ((bodyBg && bodyBg.a > 0.15) ? bodyBg : ((docBg && docBg.a > 0.15) ? docBg : null));
+          layer.baseSurfaceRgb = picked ? { r: picked.r, g: picked.g, b: picked.b } : { r: 248, g: 250, b: 252 };
+        } catch (_) {
+          layer.baseSurfaceRgb = { r: 248, g: 250, b: 252 };
+        }
+      }
 
       if (mode === "mode-a") {
         setRecordedInlineStyle(ownerDoc.documentElement, "background-color", "transparent", "important", compId);
@@ -925,6 +1185,8 @@
       layer.waitingAtEndForRotation = false;
       layer.effectiveVideoEndSec = null;
       layer._lastLoopRestartAt = 0;
+      layer.cachedMediaRgb = null;
+      layer.activeGradientStr = null;
       layer.activeMediaId = resolvedId;
       layer.mediaType = rec.mediaType || (blob && blob.type.startsWith("video/") ? "video" : "image");
       layer.videoUnloaded = false;
@@ -1038,6 +1300,20 @@
           const vDur = Number(layer._parsedVideoTrackDuration || rec?.videoTrackDuration || 0);
           if (vDur > 0.25 && Number.isFinite(videoEl.duration) && videoEl.duration > vDur + 0.08) {
             layer.effectiveVideoEndSec = Math.max(0.25, vDur - 0.06);
+          }
+        });
+
+        videoEl.addEventListener("loadeddata", () => {
+          if (layer.videoState === "disposed" || layer.videoEl !== videoEl) return;
+          if (layer.config?.textContrastMode === "dynamic-invert") {
+            refreshAdaptiveForegroundContrast(layer);
+          }
+        });
+
+        videoEl.addEventListener("seeked", () => {
+          if (layer.videoState === "disposed" || layer.videoEl !== videoEl) return;
+          if (layer.config?.textContrastMode === "dynamic-invert") {
+            refreshAdaptiveForegroundContrast(layer);
           }
         });
 
@@ -1294,10 +1570,13 @@
 
         if (rec.mediaType === "preset" && rec.gradient) {
           divEl.style.backgroundImage = rec.gradient;
+          layer.activeGradientStr = rec.gradient;
+          layer.cachedMediaRgb = extractGradientAverageRgb(rec.gradient);
         } else if (blob) {
           const objUrl = acquireObjectUrlForOwner(blob, layer.ownerKey);
           layer.objectUrl = objUrl;
           divEl.style.backgroundImage = `url("${objUrl}")`;
+          sampleStaticImageLuminance(layer, objUrl, token);
         }
 
         layer.videoState = "paused";
@@ -1305,6 +1584,296 @@
         layer.mediaEl = divEl;
         layer.videoEl = null;
       }
+    }
+
+    // =======================================================================
+    // 6b. ADAPTIVE FOREGROUND CONTRAST ENGINE & OPAQUE SURFACE PROTECTION
+    // =======================================================================
+    const ADAPTIVE_FG_PROPS = [
+      "--chameleon-fg-primary",
+      "--chameleon-fg-secondary",
+      "--chameleon-fg-link",
+      "--chameleon-fg-shadow"
+    ];
+
+    function sampleCanvasSourceRgb(layer, sourceEl, sourceWidth, sourceHeight) {
+      if (!layer || !sourceEl || !sourceWidth || !sourceHeight) return null;
+      try {
+        const ownerDoc = layer.ownerDoc || doc;
+        if (!layer.contrastProbeCanvas) {
+          layer.contrastProbeCanvas = ownerDoc.createElement("canvas");
+          layer.contrastProbeCanvas.width = 16;
+          layer.contrastProbeCanvas.height = 16;
+          layer.contrastProbeCtx = layer.contrastProbeCanvas.getContext("2d", { willReadFrequently: true });
+        }
+        if (!layer.contrastProbeCtx) return null;
+        layer.contrastProbeCtx.drawImage(sourceEl, 0, 0, 16, 16);
+        const data = layer.contrastProbeCtx.getImageData(0, 0, 16, 16).data;
+        if (!data || data.length < 4) return null;
+
+        let sumR = 0;
+        let sumG = 0;
+        let sumB = 0;
+        let count = 0;
+        const lums = [];
+
+        for (let i = 0; i < data.length; i += 4) {
+          const alpha = data[i + 3];
+          if (alpha < 16) continue;
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          sumR += r;
+          sumG += g;
+          sumB += b;
+          lums.push(computeRelativeLuminance(r, g, b));
+          count++;
+        }
+        if (count === 0) return null;
+
+        const avgLum = lums.reduce((acc, v) => acc + v, 0) / count;
+        const meanSq = lums.reduce((acc, v) => acc + Math.pow(v - avgLum, 2), 0) / count;
+        return {
+          r: sumR / count,
+          g: sumG / count,
+          b: sumB / count,
+          variance: Math.sqrt(meanSq)
+        };
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function sampleStaticImageLuminance(layer, objUrl, expectedToken) {
+      if (!layer || !objUrl) return;
+      const ownerWin = layer.ownerWin || win;
+      if (!ownerWin || typeof ownerWin.Image !== "function") return;
+      try {
+        const img = new ownerWin.Image();
+        img.onload = () => {
+          if (layer.videoState === "disposed" || layer.opToken !== expectedToken) return;
+          const sampled = sampleCanvasSourceRgb(layer, img, img.naturalWidth || img.width, img.naturalHeight || img.height);
+          if (sampled) {
+            layer.cachedMediaRgb = sampled;
+            if (layer.config?.textContrastMode === "dynamic-invert") {
+              refreshAdaptiveForegroundContrast(layer);
+            }
+          }
+        };
+        img.onerror = () => {};
+        img.src = objUrl;
+      } catch (_) {}
+    }
+
+    function refreshAdaptiveForegroundContrast(layer) {
+      if (!layer || layer.videoState === "disposed" || !layer.targetEl) return;
+      if (String(layer.config?.textContrastMode || "none") !== "dynamic-invert") return;
+
+      if (layer.videoEl && layer.videoEl.videoWidth > 0 && layer.videoEl.videoHeight > 0) {
+        const liveSample = sampleCanvasSourceRgb(layer, layer.videoEl, layer.videoEl.videoWidth, layer.videoEl.videoHeight);
+        if (liveSample) {
+          layer.cachedMediaRgb = liveSample;
+        }
+      }
+
+      const rawSample = layer.cachedMediaRgb || (layer.activeGradientStr ? extractGradientAverageRgb(layer.activeGradientStr) : null);
+      const effective = compositeLayerEffectiveLuminance(rawSample, layer.config, layer.baseSurfaceRgb);
+      const palette = selectAdaptiveForegroundPalette(effective.luminance, effective.variance, layer.lastAdaptivePolarity);
+      layer.lastAdaptivePolarity = palette.polarity;
+
+      layer.targetEl.setAttribute("data-chameleon-fg-polarity", palette.polarity);
+      setRecordedInlineStyle(layer.targetEl, "--chameleon-fg-primary", palette.primary, "", layer.compId);
+      setRecordedInlineStyle(layer.targetEl, "--chameleon-fg-secondary", palette.secondary, "", layer.compId);
+      setRecordedInlineStyle(layer.targetEl, "--chameleon-fg-link", palette.link, "", layer.compId);
+      setRecordedInlineStyle(layer.targetEl, "--chameleon-fg-shadow", palette.shadow, "", layer.compId);
+    }
+
+    function startAdaptiveContrastStream(layer) {
+      if (!layer || layer.videoState === "disposed") return;
+      refreshAdaptiveForegroundContrast(layer);
+      if (layer.adaptiveContrastTimer) {
+        clearInterval(layer.adaptiveContrastTimer);
+        layer.adaptiveContrastTimer = null;
+      }
+      if (layer.mediaType === "video" && layer.videoEl) {
+        layer.adaptiveContrastTimer = setInterval(() => {
+          if (layer.videoState === "disposed" || String(layer.config?.textContrastMode || "none") !== "dynamic-invert") {
+            stopAdaptiveContrastStream(layer);
+            return;
+          }
+          if (doc.hidden || layer.isIntersecting === false || !layer.videoEl || layer.videoEl.paused) return;
+          refreshAdaptiveForegroundContrast(layer);
+        }, 450);
+      }
+    }
+
+    function stopAdaptiveContrastStream(layer) {
+      if (!layer) return;
+      if (layer.adaptiveContrastTimer) {
+        clearInterval(layer.adaptiveContrastTimer);
+        layer.adaptiveContrastTimer = null;
+      }
+      layer.lastAdaptivePolarity = null;
+      if (layer.targetEl) {
+        layer.targetEl.removeAttribute("data-chameleon-fg-polarity");
+        for (const prop of ADAPTIVE_FG_PROPS) {
+          restoreElementInlineStyleProperty(layer.targetEl, prop, layer.compId);
+        }
+      }
+    }
+
+    function isElementOpaqueSurface(el, ownerWin, layer) {
+      if (!el || el.nodeType !== 1 || el === layer.targetEl) return false;
+      if (typeof el.hasAttribute === "function" && el.hasAttribute("data-chameleon-owned")) return false;
+      if (layer.softenedAncestors && layer.softenedAncestors.includes(el)) return false;
+      if (!ownerWin || typeof ownerWin.getComputedStyle !== "function") return false;
+      try {
+        const cs = ownerWin.getComputedStyle(el);
+        if (!cs) return false;
+        const parsed = parseCssColorToRgba(cs.backgroundColor);
+        if (parsed && parsed.a >= 0.78) return true;
+        if (cs.backgroundImage && cs.backgroundImage !== "none") return true;
+      } catch (_) {}
+      return false;
+    }
+
+    function scanOpaqueSurfaces(layer) {
+      if (!layer || layer.videoState === "disposed" || !layer.targetEl) return;
+      if (typeof layer.targetEl.querySelectorAll !== "function") return;
+      const ownerWin = layer.ownerWin || win;
+      if (!ownerWin || typeof ownerWin.getComputedStyle !== "function") return;
+
+      const nextOpaque = new Set();
+      const candidates = layer.targetEl.querySelectorAll(
+        "div, section, article, aside, nav, header, footer, form, dialog, ul, li, button, a, label, span, p, pre, code, blockquote, table, tr, td, th"
+      );
+      const limit = Math.min(candidates.length, 600);
+      for (let i = 0; i < limit; i++) {
+        const el = candidates[i];
+        if (!el || el.nodeType !== 1) continue;
+        // Skip descendants of an already-tagged opaque ancestor to avoid redundant style lookups
+        let parent = el.parentElement;
+        let insideOpaque = false;
+        while (parent && parent !== layer.targetEl) {
+          if (nextOpaque.has(parent)) {
+            insideOpaque = true;
+            break;
+          }
+          parent = parent.parentElement;
+        }
+        if (insideOpaque) continue;
+
+        if (isElementOpaqueSurface(el, ownerWin, layer)) {
+          nextOpaque.add(el);
+          if (el.getAttribute("data-chameleon-opaque-surface") !== "true") {
+            el.setAttribute("data-chameleon-opaque-surface", "true");
+          }
+        }
+      }
+
+      for (const prevEl of Array.from(layer.opaqueSurfaceEls || [])) {
+        if (!nextOpaque.has(prevEl)) {
+          try {
+            if (prevEl.getAttribute("data-chameleon-opaque-surface") === "true") {
+              prevEl.removeAttribute("data-chameleon-opaque-surface");
+            }
+          } catch (_) {}
+        }
+      }
+      layer.opaqueSurfaceEls = nextOpaque;
+    }
+
+    function attachOpaqueSurfaceProtection(layer) {
+      if (!layer || layer.videoState === "disposed" || !layer.targetEl) return;
+      scanOpaqueSurfaces(layer);
+
+      const ownerWin = layer.ownerWin || win;
+      if (!layer.opaqueSurfaceObserver && ownerWin && typeof ownerWin.MutationObserver === "function") {
+        try {
+          layer.opaqueSurfaceObserver = new ownerWin.MutationObserver(() => {
+            if (layer.videoState === "disposed") return;
+            if (layer.opaqueSurfaceScanTimer) clearTimeout(layer.opaqueSurfaceScanTimer);
+            layer.opaqueSurfaceScanTimer = setTimeout(() => {
+              layer.opaqueSurfaceScanTimer = null;
+              scanOpaqueSurfaces(layer);
+            }, 250);
+          });
+          layer.opaqueSurfaceObserver.observe(layer.targetEl, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["class", "style"]
+          });
+        } catch (_) {}
+      }
+
+      if (!layer.opaqueSurfacePointerOverHandler && typeof layer.targetEl.addEventListener === "function") {
+        layer.opaqueSurfacePointerOverHandler = (evt) => {
+          if (layer.videoState === "disposed") return;
+          let node = evt && evt.target;
+          for (let depth = 0; depth < 4 && node && node !== layer.targetEl; depth++) {
+            if (node.nodeType === 1 && !node.hasAttribute("data-chameleon-opaque-surface")) {
+              if (isElementOpaqueSurface(node, ownerWin, layer)) {
+                node.setAttribute("data-chameleon-opaque-surface", "hover");
+                layer.hoverOpaqueEls.add(node);
+                break;
+              }
+            }
+            node = node.parentElement;
+          }
+        };
+
+        layer.opaqueSurfacePointerOutHandler = () => {
+          if (layer.videoState === "disposed" || !layer.hoverOpaqueEls || layer.hoverOpaqueEls.size === 0) return;
+          for (const el of Array.from(layer.hoverOpaqueEls)) {
+            let stillHovered = false;
+            try {
+              stillHovered = typeof el.matches === "function" && el.matches(":hover");
+            } catch (_) {}
+            if (!stillHovered || !isElementOpaqueSurface(el, ownerWin, layer)) {
+              try {
+                if (el.getAttribute("data-chameleon-opaque-surface") === "hover") {
+                  el.removeAttribute("data-chameleon-opaque-surface");
+                }
+              } catch (_) {}
+              layer.hoverOpaqueEls.delete(el);
+            }
+          }
+        };
+
+        layer.targetEl.addEventListener("pointerover", layer.opaqueSurfacePointerOverHandler, { passive: true });
+        layer.targetEl.addEventListener("pointerout", layer.opaqueSurfacePointerOutHandler, { passive: true });
+      }
+    }
+
+    function detachOpaqueSurfaceProtection(layer) {
+      if (!layer) return;
+      if (layer.opaqueSurfaceScanTimer) {
+        clearTimeout(layer.opaqueSurfaceScanTimer);
+        layer.opaqueSurfaceScanTimer = null;
+      }
+      if (layer.opaqueSurfaceObserver) {
+        try { layer.opaqueSurfaceObserver.disconnect(); } catch (_) {}
+        layer.opaqueSurfaceObserver = null;
+      }
+      if (layer.targetEl && typeof layer.targetEl.removeEventListener === "function") {
+        if (layer.opaqueSurfacePointerOverHandler) {
+          layer.targetEl.removeEventListener("pointerover", layer.opaqueSurfacePointerOverHandler);
+          layer.opaqueSurfacePointerOverHandler = null;
+        }
+        if (layer.opaqueSurfacePointerOutHandler) {
+          layer.targetEl.removeEventListener("pointerout", layer.opaqueSurfacePointerOutHandler);
+          layer.opaqueSurfacePointerOutHandler = null;
+        }
+      }
+      for (const el of Array.from(layer.opaqueSurfaceEls || [])) {
+        try { el.removeAttribute("data-chameleon-opaque-surface"); } catch (_) {}
+      }
+      if (layer.opaqueSurfaceEls) layer.opaqueSurfaceEls.clear();
+      for (const el of Array.from(layer.hoverOpaqueEls || [])) {
+        try { el.removeAttribute("data-chameleon-opaque-surface"); } catch (_) {}
+      }
+      if (layer.hoverOpaqueEls) layer.hoverOpaqueEls.clear();
     }
 
     function applyVisualAdjustments(layer) {
@@ -1371,20 +1940,33 @@
       if (layer.targetEl) {
         const textContrastMode = String(cfg.textContrastMode || "none");
         if (textContrastMode === "dynamic-invert") {
+          restoreElementInlineStyleProperty(layer.targetEl, "color", layer.compId);
+          restoreElementInlineStyleProperty(layer.targetEl, "text-shadow", layer.compId);
           layer.targetEl.setAttribute("data-chameleon-text-contrast", "dynamic-invert");
-          setRecordedInlineStyle(layer.targetEl, "text-shadow", "", "", layer.compId);
+          attachOpaqueSurfaceProtection(layer);
+          startAdaptiveContrastStream(layer);
         } else {
-          layer.targetEl.removeAttribute("data-chameleon-text-contrast");
+          stopAdaptiveContrastStream(layer);
           if (textContrastMode === "auto-shadow") {
-            setRecordedInlineStyle(layer.targetEl, "text-shadow", "0 1px 4px rgba(0, 0, 0, 0.88), 0 0 10px rgba(0, 0, 0, 0.55)", "important", layer.compId);
+            restoreElementInlineStyleProperty(layer.targetEl, "color", layer.compId);
+            layer.targetEl.setAttribute("data-chameleon-text-contrast", "auto-shadow");
+            attachOpaqueSurfaceProtection(layer);
+            setRecordedInlineStyle(layer.targetEl, "text-shadow", "0 1px 3px rgba(2, 6, 23, 0.88), 0 0 10px rgba(2, 6, 23, 0.55)", "important", layer.compId);
           } else if (textContrastMode === "light-halo") {
-            setRecordedInlineStyle(layer.targetEl, "text-shadow", "0 1px 4px rgba(255, 255, 255, 0.92), 0 0 10px rgba(255, 255, 255, 0.65)", "important", layer.compId);
+            restoreElementInlineStyleProperty(layer.targetEl, "color", layer.compId);
+            layer.targetEl.setAttribute("data-chameleon-text-contrast", "light-halo");
+            attachOpaqueSurfaceProtection(layer);
+            setRecordedInlineStyle(layer.targetEl, "text-shadow", "0 1px 3px rgba(255, 255, 255, 0.95), 0 0 10px rgba(255, 255, 255, 0.72)", "important", layer.compId);
           } else if (textContrastMode === "force-light") {
+            layer.targetEl.setAttribute("data-chameleon-text-contrast", "force-light");
+            attachOpaqueSurfaceProtection(layer);
             setRecordedInlineStyle(layer.targetEl, "color", "#f8fafc", "important", layer.compId);
-            setRecordedInlineStyle(layer.targetEl, "text-shadow", "0 1px 4px rgba(0, 0, 0, 0.92), 0 0 12px rgba(0, 0, 0, 0.65)", "important", layer.compId);
+            setRecordedInlineStyle(layer.targetEl, "text-shadow", "0 1px 3px rgba(2, 6, 23, 0.92), 0 0 10px rgba(2, 6, 23, 0.62)", "important", layer.compId);
           } else {
-            // Restore only text-shadow/color if previously set while keeping layout styles intact
-            setRecordedInlineStyle(layer.targetEl, "text-shadow", "", "", layer.compId);
+            detachOpaqueSurfaceProtection(layer);
+            layer.targetEl.removeAttribute("data-chameleon-text-contrast");
+            restoreElementInlineStyleProperty(layer.targetEl, "color", layer.compId);
+            restoreElementInlineStyleProperty(layer.targetEl, "text-shadow", layer.compId);
           }
         }
       }
@@ -1420,6 +2002,9 @@
       releaseObjectUrlForOwner(layer.ownerKey);
       layer.objectUrl = null;
 
+      stopAdaptiveContrastStream(layer);
+      detachOpaqueSurfaceProtection(layer);
+
       if (layer.targetEl) {
         if (sharedIntersectionObserver) {
           try { sharedIntersectionObserver.unobserve(layer.targetEl); } catch (_) {}
@@ -1428,6 +2013,7 @@
           try { sharedResizeObserver.unobserve(layer.targetEl); } catch (_) {}
         }
         layer.targetEl.removeAttribute("data-chameleon-text-contrast");
+        layer.targetEl.removeAttribute("data-chameleon-fg-polarity");
         restoreElementInlineStyles(layer.targetEl, compId);
       }
 
@@ -1582,7 +2168,13 @@
   }
 
   const RendererEngine = {
-    createBackgroundRenderer
+    createBackgroundRenderer,
+    parseCssColorToRgba,
+    computeRelativeLuminance,
+    computeContrastRatio,
+    extractGradientAverageRgb,
+    compositeLayerEffectiveLuminance,
+    selectAdaptiveForegroundPalette
   };
 
   globalScope.ChameleonRendererEngine = RendererEngine;
