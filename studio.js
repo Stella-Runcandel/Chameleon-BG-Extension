@@ -38,6 +38,7 @@
     const settingsSelect = document.getElementById("setStudioThemeMode");
     if (settingsSelect) settingsSelect.value = studioThemeMode;
     try { localStorage.setItem(STUDIO_THEME_KEY, studioThemeMode); } catch (_) {}
+    window.ChameleonDom3dView?.onThemeChanged();
   }
 
   const params = new URLSearchParams(window.location.search);
@@ -302,6 +303,7 @@
     renderAllPanels();
     studioReady = true;
     if (currentView === "preview") capturePreviewSnapshot();
+    if (currentView === "dom3d") window.ChameleonDom3dView?.onViewActivated();
     if (startPickerOnLaunch) {
       // Let the initial view render before switching to the target tab for selection.
       window.setTimeout(() => {
@@ -1971,7 +1973,7 @@
   }
 
   function switchStudioView(viewName) {
-    const supportedViews = new Set(["editor", "preview", "library", "websites", "settings"]);
+    const supportedViews = new Set(["editor", "preview", "dom3d", "library", "websites", "settings"]);
     const nextView = supportedViews.has(viewName) ? viewName : "editor";
     const previousView = currentView;
     if (previousView === "preview" && nextView !== "preview") {
@@ -1980,6 +1982,9 @@
       releaseFramingPreviewUrl();
       document.getElementById("mediaFramingVisual").replaceChildren();
       clearPreviewSnapshot();
+    }
+    if (previousView === "dom3d" && nextView !== "dom3d") {
+      window.ChameleonDom3dView?.onViewDeactivated();
     }
     currentView = nextView;
     if (currentView === "settings" && previousView !== "settings") {
@@ -1994,6 +1999,8 @@
     });
     document.getElementById("viewEditor").hidden = currentView !== "editor";
     document.getElementById("viewPreview").hidden = currentView !== "preview";
+    const dom3dView = document.getElementById("viewDom3d");
+    if (dom3dView) dom3dView.hidden = currentView !== "dom3d";
     document.getElementById("viewLibrary").hidden = currentView !== "library";
     const websitesView = document.getElementById("viewWebsites");
     if (websitesView) websitesView.hidden = currentView !== "websites";
@@ -2011,6 +2018,8 @@
       ? "ChameleonBG — Media Library"
       : currentView === "preview"
         ? "ChameleonBG — Preview"
+        : currentView === "dom3d"
+          ? "ChameleonBG — 3D DOM View"
       : currentView === "websites"
         ? "ChameleonBG — Websites"
         : currentView === "settings"
@@ -2024,6 +2033,9 @@
     if (currentView === "preview" && previousView !== "preview" && studioReady) {
       renderMediaFramingPreview();
       capturePreviewSnapshot({ forceRefresh: false });
+    }
+    if (currentView === "dom3d" && studioReady) {
+      window.ChameleonDom3dView?.onViewActivated();
     }
   }
 
@@ -2578,6 +2590,7 @@
     }
     switchStudioView(view || "editor");
     renderAllPanels();
+    if (changingSite) window.ChameleonDom3dView?.onSiteRetargeted();
     if (changingSite && currentView === "preview") capturePreviewSnapshot();
     refreshSiteSwitcher().catch(() => {});
     if (startPicker) {
@@ -3402,8 +3415,99 @@
     }
   }
 
+  function initDom3dViewBridge() {
+    if (!window.ChameleonDom3dView || typeof window.ChameleonDom3dView.init !== "function") return;
+    window.ChameleonDom3dView.init({
+      getContext: () => ({
+        targetTabId,
+        targetSiteKey,
+        targetHostname,
+        selectedCompId,
+        detectedComponents,
+        workingSiteConfig
+      }),
+      captureSnapshot: async ({ maxNodes = 340 } = {}) => {
+        if (!targetTabId) {
+          return {
+            ok: false,
+            reason: "No live website tab is currently attached. Open Studio from an enabled website or pick an open tab from the top bar switcher."
+          };
+        }
+        const cap = await sendRuntimeMessage({
+          type: "CHAMELEON_CHECK_TAB_CAPABILITY",
+          tabId: targetTabId
+        });
+        if (!cap?.ok || !cap.supported) {
+          return {
+            ok: false,
+            reason: cap?.reason || "This browser page cannot be inspected by extensions."
+          };
+        }
+        if (!cap.runtimeEnabled) {
+          return {
+            ok: false,
+            reason: cap.accessReason || "Enable ChameleonBG on this website first, then refresh the snapshot."
+          };
+        }
+        const res = await sendTabMessage(targetTabId, {
+          type: "CHAMELEON_CAPTURE_DOM_TREE",
+          maxNodes
+        });
+        if (!res || res.ok === false) {
+          return {
+            ok: false,
+            reason: res?.error || "Could not capture the live DOM tree. Reload the website tab and try again."
+          };
+        }
+        return res;
+      },
+      highlightNode: (node, scrollIntoView = false) => {
+        if (!targetTabId || !node) return;
+        if (node.locator) {
+          sendTabMessage(targetTabId, {
+            type: "CHAMELEON_HIGHLIGHT_LOCATOR",
+            locator: node.locator,
+            scrollIntoView: Boolean(scrollIntoView)
+          });
+        } else if (node.compId) {
+          sendTabMessage(targetTabId, { type: "CHAMELEON_HIGHLIGHT_COMPONENT", compId: node.compId });
+        }
+      },
+      targetElement: (node) => {
+        if (!node) return;
+        if (node.suitability && node.suitability.suitable === false) {
+          showAlert(`Cannot target "${node.label || node.selector}": ${node.suitability.reason}`, true);
+          return;
+        }
+        const compId = node.compId || node.locator?.id || "root_page";
+        let comp = detectedComponents.find((c) => c.id === compId);
+        if (!comp) {
+          comp = {
+            id: compId,
+            label: node.label || node.selector || "Selected Element",
+            category: node.category || "Content Region",
+            suitability: node.suitability || { suitable: true, recommendedMode: "mode-b", badgeText: "Ready • Layered Section", reason: "Targeted from 3D DOM View." },
+            locator: node.locator || { id: compId, isWholePage: compId === "root_page", fallbackSelector: node.selector || "body" },
+            mapRect: node.mapRect || { x: 10, y: 12, w: 80, h: 30 }
+          };
+          detectedComponents.push(comp);
+        } else if (node.locator && !comp.locator) {
+          comp.locator = node.locator;
+        }
+        ensureComponentInWorkingConfig(comp);
+        selectedCompId = comp.id;
+        areaGroupOpenStates.set(comp.category || "Content Region", true);
+        switchStudioView("editor");
+        setEditorSidebarView("appearance");
+        selectComponentArea(comp.id, "areas");
+        showAlert(`Targeted "${comp.label}" from 3D DOM View — customize its wallpaper, color, or text readability on the right.`);
+      }
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     bindAllEvents();
+    initDom3dViewBridge();
     initializeStudio();
   });
 })();

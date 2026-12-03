@@ -23,6 +23,7 @@
       <nav class="studio-nav" aria-label="Studio workspace views">
         <button type="button" class="nav-tab active" data-view="editor" id="tabBtnEditor">Visual Editor</button>
         <button type="button" class="nav-tab" data-view="preview" id="tabBtnPreview">Preview</button>
+        <button type="button" class="nav-tab" data-view="dom3d" id="tabBtnDom3d">3D DOM View</button>
         <button type="button" class="nav-tab" data-view="library" id="tabBtnLibrary">Media Library</button>
 <button type="button" class="nav-tab" data-view="websites" id="tabBtnWebsites">Websites</button>
         <button type="button" class="nav-tab" data-view="settings" id="tabBtnSettings">Settings &amp; Permissions</button>
@@ -476,6 +477,160 @@
     </div>
   </section>
 
+  <!-- VIEW 1c: INTERACTIVE 3D DOM VIEW -->
+  <section id="viewDom3d" class="secondary-view dom3d-view" hidden aria-labelledby="dom3dViewHeading">
+    <div class="dom3d-shell">
+      <div class="dom3d-header">
+        <div>
+          <h2 id="dom3dViewHeading">3D DOM View</h2>
+          <p class="secondary-sub" id="dom3dSnapshotMeta">Inspect your website's live DOM hierarchy in 3D and click any layer to target it directly.</p>
+        </div>
+        <div class="dom3d-header-actions">
+          <button type="button" class="btn btn-sm" id="btnDom3dResetCamera" title="Reset 3D camera angle and zoom (R)">Reset Camera</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnDom3dRefresh" title="Capture a fresh 3D snapshot from the active website tab">Refresh Snapshot</button>
+        </div>
+      </div>
+
+      <div class="dom3d-toolbar" aria-label="3D DOM View filters and controls">
+        <input
+          type="search"
+          id="dom3dSearchInput"
+          class="input-field dom3d-search-input"
+          placeholder="Filter by tag, #id, .class, or text…"
+          aria-label="Filter 3D DOM elements"
+        />
+
+        <label class="dom3d-control-inline" for="dom3dColorMode">
+          <span>Color by</span>
+          <select id="dom3dColorMode" class="select-field select-sm" aria-label="3D layer color mode">
+            <option value="depth" selected>DOM Depth</option>
+            <option value="suitability">Suitability (Mode A/B/C)</option>
+            <option value="type">Element Type</option>
+            <option value="live">Live Page Colors</option>
+          </select>
+        </label>
+
+        <label class="dom3d-control-inline dom3d-slider-inline" for="dom3dExplodeSlider">
+          <span>Layer spacing <output id="dom3dExplodeVal">24px</output></span>
+          <input type="range" id="dom3dExplodeSlider" min="4" max="64" value="24" />
+        </label>
+
+        <div class="dom3d-control-inline dom3d-depth-inline" role="group" aria-label="DOM depth range filter">
+          <span>Depth <output id="dom3dDepthRangeVal">0–12</output></span>
+          <input type="range" id="dom3dMinDepth" min="0" max="12" value="0" aria-label="Minimum DOM depth" />
+          <input type="range" id="dom3dMaxDepth" min="0" max="12" value="12" aria-label="Maximum DOM depth" />
+        </div>
+
+        <label class="checkbox-field dom3d-suitable-toggle">
+          <input type="checkbox" id="chkDom3dSuitableOnly" />
+          <span>Customizable only</span>
+        </label>
+      </div>
+
+      <div class="dom3d-workbench">
+        <div class="dom3d-stage-wrap" id="dom3dStageWrap">
+          <canvas
+            id="dom3dCanvas"
+            class="dom3d-canvas"
+            tabindex="0"
+            aria-label="Interactive 3D DOM hierarchy canvas. Drag to orbit, Shift-drag to pan, scroll to zoom, click any layer to select."
+          ></canvas>
+
+          <div id="dom3dTooltip" class="dom3d-tooltip" hidden role="status" aria-live="polite"></div>
+
+          <div class="dom3d-camera-hud" role="group" aria-label="3D camera presets and zoom">
+            <button type="button" class="btn btn-sm" data-dom3d-preset="iso" title="Isometric 3D angle">Iso</button>
+            <button type="button" class="btn btn-sm" data-dom3d-preset="top" title="Top-down view">Top</button>
+            <button type="button" class="btn btn-sm" data-dom3d-preset="side" title="Side layer stack view">Side</button>
+            <button type="button" class="btn btn-sm" data-dom3d-preset="front" title="Flat front view">Front</button>
+            <button type="button" class="btn btn-sm" id="btnDom3dZoomOut" aria-label="Zoom out" title="Zoom out">−</button>
+            <button type="button" class="btn btn-sm" id="btnDom3dZoomIn" aria-label="Zoom in" title="Zoom in">+</button>
+          </div>
+
+          <div class="dom3d-controls-hint" aria-hidden="true">
+            Drag to orbit · Shift+Drag to pan · Scroll to zoom · Click layer to select
+          </div>
+
+          <div id="dom3dEmptyState" class="dom3d-empty-state" hidden>
+            <div class="dom3d-empty-card">
+              <span class="dom3d-empty-icon" aria-hidden="true">❖</span>
+              <h3 id="dom3dEmptyTitle">Live 3D DOM snapshot unavailable</h3>
+              <p id="dom3dEmptyDetail">Open Studio from an enabled website tab and click Refresh Snapshot to inspect its DOM layers in 3D.</p>
+              <button type="button" class="btn btn-primary" id="btnDom3dEmptyRefresh">Refresh Snapshot</button>
+            </div>
+          </div>
+        </div>
+
+        <aside class="dom3d-inspector" id="dom3dInspector" aria-label="Selected 3D element details">
+          <div id="dom3dInspectorEmpty" class="dom3d-inspector-empty">
+            <h3>Select any 3D layer</h3>
+            <p>Click a layer in the 3D viewport to inspect its DOM path, suitability mode, dimensions, and colors — then click <strong>Target &amp; Customize Element</strong> to style it directly.</p>
+          </div>
+
+          <div id="dom3dInspectorDetail" class="dom3d-inspector-detail" hidden>
+            <div class="dom3d-sel-header">
+              <h3 id="dom3dSelLabel">Element</h3>
+              <code id="dom3dSelSelector" class="dom3d-selector-code">div</code>
+            </div>
+
+            <div class="dom3d-suit-card">
+              <span id="dom3dSelSuitBadge" class="dom3d-suit-pill suitable">Mode B • Layered Section</span>
+              <p id="dom3dSelSuitReason" class="dom3d-suit-reason"></p>
+            </div>
+
+            <div class="dom3d-primary-actions">
+              <button type="button" class="btn btn-primary btn-block" id="btnDom3dTargetElement">Target &amp; Customize Element</button>
+              <button type="button" class="btn btn-block" id="btnDom3dJumpSuitable" hidden>Select parent container</button>
+              <button type="button" class="btn btn-sm btn-block" id="btnDom3dHighlightLive">Flash on Live Page</button>
+            </div>
+
+            <dl class="dom3d-meta-grid">
+              <div>
+                <dt>Dimensions</dt>
+                <dd id="dom3dSelDims">0 × 0 px</dd>
+              </div>
+              <div>
+                <dt>DOM Depth</dt>
+                <dd id="dom3dSelDepth">Level 0</dd>
+              </div>
+              <div>
+                <dt>Category</dt>
+                <dd id="dom3dSelCategory">Content Region</dd>
+              </div>
+              <div>
+                <dt>Background</dt>
+                <dd class="dom3d-color-row">
+                  <span id="dom3dSelBgSwatch" class="dom3d-swatch"></span>
+                  <span id="dom3dSelBgVal">transparent</span>
+                </dd>
+              </div>
+              <div>
+                <dt>Text Color</dt>
+                <dd class="dom3d-color-row">
+                  <span id="dom3dSelTextSwatch" class="dom3d-swatch"></span>
+                  <span id="dom3dSelTextVal">inherit</span>
+                </dd>
+              </div>
+              <div id="dom3dSelSnippetRow" hidden>
+                <dt>Text Preview</dt>
+                <dd id="dom3dSelSnippet" class="dom3d-snippet"></dd>
+              </div>
+              <div>
+                <dt>ChameleonBG Locator</dt>
+                <dd><code id="dom3dSelLocator" class="dom3d-locator-code"></code></dd>
+              </div>
+            </dl>
+
+            <div class="dom3d-hierarchy-block">
+              <h4>DOM Hierarchy</h4>
+              <div id="dom3dSelHierarchyNav" class="dom3d-hierarchy-nav"></div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
   <!-- VIEW 2: DEDICATED MEDIA LIBRARY MANAGEMENT -->
   <section id="viewLibrary" class="secondary-view" hidden aria-labelledby="libraryViewHeading">
     <div class="secondary-container">
@@ -831,6 +986,7 @@
   <script src="video-manager.js"></script>
   <script src="selection-engine.js"></script>
   <script src="renderer-engine.js"></script>
+  <script src="dom3d-view.js"></script>
   <script src="studio.js"></script>
 </body>
 </html>

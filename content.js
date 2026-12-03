@@ -639,6 +639,16 @@
     }
 
     if (!targetEl) return;
+    flashElementOutline(targetEl, false);
+  }
+
+  function flashElementOutline(targetEl, scrollIntoView = false) {
+    if (!targetEl || targetEl.nodeType !== 1) return false;
+    if (scrollIntoView && targetEl !== document.body && targetEl !== document.documentElement) {
+      try {
+        targetEl.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+      } catch (_) {}
+    }
 
     if (!highlightOverlayEl) {
       highlightOverlayEl = document.createElement("div");
@@ -662,6 +672,7 @@
         highlightOverlayEl = null;
       }
     }, 1100);
+    return true;
   }
 
   function getPreviewBounds(compId) {
@@ -1293,6 +1304,33 @@
       case "CHAMELEON_HIGHLIGHT_COMPONENT": {
         flashComponentOutline(message.compId);
         return { highlighted: message.compId };
+      }
+
+      case "CHAMELEON_HIGHLIGHT_LOCATOR": {
+        const locator = message.locator && typeof message.locator === "object" ? message.locator : null;
+        if (!locator) return { highlighted: false };
+        let targetEl = null;
+        if (locator.isWholePage || locator.id === "root_page") {
+          targetEl = document.body;
+        } else {
+          const resolved = ChameleonSelectionEngine.resolveComponentLocator(locator, document, window);
+          targetEl = resolved?.element || null;
+        }
+        return { highlighted: flashElementOutline(targetEl, message.scrollIntoView === true) };
+      }
+
+      case "CHAMELEON_CAPTURE_DOM_TREE": {
+        const activeCfg = getActiveWorkingSiteConfig();
+        const maxNodes = Math.max(50, Math.min(400, Number(message.maxNodes) || 320));
+        const snapshot = ChameleonSelectionEngine.captureDomTreeSnapshot(document, window, {
+          maxNodes,
+          savedComponentsMap: activeCfg?.components || {}
+        });
+        return {
+          ...snapshot,
+          siteKey: SITE_KEY,
+          hostname: HOSTNAME
+        };
       }
 
       case "CHAMELEON_YIELD_AUDIO_FOCUS": {
