@@ -13,6 +13,11 @@
 (function (globalScope) {
   "use strict";
 
+  function normalizeVolume(val, fallback = 35) {
+    const num = Number(val);
+    return Number.isFinite(num) ? Math.max(0, Math.min(100, num)) : fallback;
+  }
+
   class VideoPlaybackManager {
     constructor(options = {}) {
       this.document = options.document || (typeof document !== "undefined" ? document : null);
@@ -29,20 +34,74 @@
       // In-page audio prompt element (Shadow DOM or direct safe node)
       this.inPageAudioPromptHost = null;
       this.audioRequestSequence = 0;
+      this._gestureListenersBound = false;
+      this._onUserInteraction = null;
+    }
 
-      // Listen to page-level interactions to note that document audio is permitted
-      this.bindDocumentGestureCapture();
+    hasVideoWaitingForGesture() {
+      for (const st of this.components.values()) {
+        if (st && (st.waitingForGesture || st.audioBlockedByPolicy)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    syncDocumentGestureCapture() {
+      if (this.hasVideoWaitingForGesture()) {
+        this.bindDocumentGestureCapture();
+      } else {
+        this.unbindDocumentGestureCapture();
+      }
     }
 
     bindDocumentGestureCapture() {
-      if (!this.document) return;
-      this._onUserInteraction = () => {
-        this.documentAudioAllowed = true;
-        // Rebalance registered videos in case any were waiting on document gesture
-        this.rebalanceAudioPlayback();
-      };
-      this.document.addEventListener("click", this._onUserInteraction, { capture: true, passive: true });
+      if (!this.document || this._gestureListenersBound) return;
+      if (typeof this.document.addEventListener !== "function") return;
+      if (!this._onUserInteraction) {
+        this._onUserInteraction = (e) => {
+          if (e && e.type === "keydown") {
+            const k = typeof e.key === "string" ? e.key : "";
+            if (
+              k === "Shift" || k === "Control" || k === "Alt" || k === "Meta" ||
+              k === "Tab" || k === "Escape" || k === "CapsLock" || k.startsWith("Arrow")
+            ) {
+              return;
+            }
+          }
+          this.documentAudioAllowed = true;
+          this.rebalanceAudioPlayback();
+          for (const st of this.components.values()) {
+            if (
+              st &&
+              st.videoEl &&
+              st.videoEl.isConnected !== false &&
+              st.isEligibleForPlayback !== false &&
+              !st.pausedGlobally &&
+              !st.pausedByVisibility &&
+              !st.pausedByUser &&
+              st.playbackDesired &&
+              !st.isUnloaded &&
+              st.videoEl.paused
+            ) {
+              this.applyStateToElement(st);
+            }
+          }
+          this.syncDocumentGestureCapture();
+        };
+      }
+      this.document.addEventListener("pointerdown", this._onUserInteraction, { capture: true, passive: true });
       this.document.addEventListener("keydown", this._onUserInteraction, { capture: true, passive: true });
+      this._gestureListenersBound = true;
+    }
+
+    unbindDocumentGestureCapture() {
+      if (!this.document || !this._gestureListenersBound) return;
+      if (typeof this.document.removeEventListener === "function" && this._onUserInteraction) {
+        this.document.removeEventListener("pointerdown", this._onUserInteraction, { capture: true });
+        this.document.removeEventListener("keydown", this._onUserInteraction, { capture: true });
+      }
+      this._gestureListenersBound = false;
     }
 
     registerVideo(compId, videoEl, config = {}) {
@@ -53,30 +112,57 @@
           compId,
           videoEl,
           userMuted: config.videoMuted !== false, // default muted
-          userVolume: Math.max(0, Math.min(100, Number(config.videoVolume ?? 35))),
+          userVolume: normalizeVolume(config.videoVolume, 35),
           playbackDesired: config.videoPaused !== true,
           isPlaying: false,
           pausedByUser: config.videoPaused === true,
           pausedGlobally: this.pausedGlobally,
           pausedByVisibility: this.pausedByVisibility,
+          isEligibleForPlayback: config.isEligibleForPlayback !== false,
           isUnloaded: false,
           audioBlockedByPolicy: false,
           waitingForGesture: false,
+          yieldedFocus: false,
           lastAudioRequestedAt: Number(config.videoAudioRequestedAt || 0),
           statusLabel: "muted-by-user",
+          lastErrorName: null,
+          _applyOpSeq: 0,
+          _lastNotifiedSig: null,
           _boundListeners: null
         };
         this.components.set(compId, state);
       } else {
         if (state.videoEl && state.videoEl !== videoEl) {
           this.unbindVideoEvents(state);
+          state.isPlaying = false;
+          state.audioBlockedByPolicy = false;
+          state.waitingForGesture = false;
+          state.statusLabel = state.userMuted ? "muted-by-user" : "paused-by-user";
+          state.lastErrorName = null;
+          state._lastNotifiedSig = null;
+          state._applyOpSeq = (state._applyOpSeq || 0) + 1;
         }
         state.videoEl = videoEl;
-        if (config.videoMuted !== undefined) state.userMuted = config.videoMuted !== false;
-        if (config.videoVolume !== undefined) state.userVolume = Math.max(0, Math.min(100, Number(config.videoVolume)));
+        if (config.videoMuted !== undefined) {
+          state.userMuted = config.videoMuted !== false;
+          if (state.userMuted) state.yieldedFocus = false;
+        }
+        if (config.videoVolume !== undefined) {
+          state.userVolume = normalizeVolume(config.videoVolume, state.userVolume);
+        }
         if (config.videoPaused !== undefined) {
           state.playbackDesired = config.videoPaused !== true;
           state.pausedByUser = config.videoPaused === true;
+        }
+        if (config.isEligibleForPlayback !== undefined) {
+          state.isEligibleForPlayback = config.isEligibleForPlayback !== false;
+        }
+        if (
+          config.videoAudioRequestedAt !== undefined &&
+          Number(config.videoAudioRequestedAt) > Number(state.lastAudioRequestedAt || 0)
+        ) {
+          state.lastAudioRequestedAt = Number(config.videoAudioRequestedAt);
+          state.yieldedFocus = false;
         }
       }
 
@@ -90,11 +176,13 @@
         this.requestGlobalAudioFocus(compId);
       }
       this.applyStateToElement(state);
+      this.syncDocumentGestureCapture();
     }
 
     unregisterVideo(compId) {
       const state = this.components.get(compId);
       if (!state) return;
+      state._applyOpSeq = (state._applyOpSeq || 0) + 1;
       this.unbindVideoEvents(state);
       if (this.audibleOwnerCompId === compId) {
         this.audibleOwnerCompId = null;
@@ -102,6 +190,7 @@
       }
       this.components.delete(compId);
       this.rebalanceAudioPlayback();
+      this.syncDocumentGestureCapture();
     }
 
     bindVideoEvents(state) {
@@ -115,58 +204,13 @@
         this.notifyStateChange(state);
       };
 
-      const tryRestartLoopingVideo = () => {
-        const shouldBePaused = state.pausedByUser || state.pausedGlobally || state.pausedByVisibility || !state.playbackDesired;
-        if (shouldBePaused || !el.loop) return false;
-        try { el.currentTime = 0; } catch (_) {}
-        const attemptPlay = () => {
-          try {
-            const p = el.play();
-            if (p && typeof p.catch === "function") {
-              p.catch(() => {
-                // If unmuted loop restart was blocked by autoplay policy, fall back to muted playback
-                // so the video never freezes at the end of a loop cycle.
-                if (!el.muted) {
-                  state.audioBlockedByPolicy = true;
-                  state.waitingForGesture = true;
-                  el.muted = true;
-                  try {
-                    const p2 = el.play();
-                    if (p2 && typeof p2.catch === "function") p2.catch(() => {});
-                  } catch (_) {}
-                }
-              });
-            }
-            state.isPlaying = true;
-          } catch (_) {}
-        };
-        attemptPlay();
-        if (typeof el.addEventListener === "function") {
-          el.addEventListener("seeked", () => {
-            if (!state.pausedByUser && !state.pausedGlobally && !state.pausedByVisibility && state.playbackDesired && el.paused) {
-              attemptPlay();
-            }
-          }, { once: true });
-        }
-        this.updateStatusLabel(state);
-        this.notifyStateChange(state);
-        return true;
-      };
-
       const onPause = () => {
-        const nearEnd = el.ended || (Number.isFinite(el.duration) && el.duration > 0.2 && el.currentTime >= el.duration - 0.35);
-        if (nearEnd && tryRestartLoopingVideo()) {
-          return;
-        }
         state.isPlaying = false;
         this.updateStatusLabel(state);
         this.notifyStateChange(state);
       };
 
       const onEnded = () => {
-        if (tryRestartLoopingVideo()) {
-          return;
-        }
         state.isPlaying = false;
         this.updateStatusLabel(state);
         this.notifyStateChange(state);
@@ -214,19 +258,38 @@
       state.pausedByUser = !state.playbackDesired;
       this.applyStateToElement(state);
       this.rebalanceAudioPlayback();
+      this.syncDocumentGestureCapture();
+    }
+
+    setVideoEligibility(compId, eligible, options = {}) {
+      const state = this.components.get(compId);
+      if (!state) return;
+      state.isEligibleForPlayback = Boolean(eligible);
+      if (options.apply !== false) {
+        this.applyStateToElement(state);
+        this.rebalanceAudioPlayback();
+      } else {
+        this.updateStatusLabel(state);
+        this.notifyStateChange(state);
+      }
+      this.syncDocumentGestureCapture();
     }
 
     setUserMute(compId, muted) {
       const state = this.components.get(compId);
       if (!state) return;
       state.userMuted = Boolean(muted);
+      state.yieldedFocus = false;
       if (!state.userMuted) {
         state.lastAudioRequestedAt = ++this.audioRequestSequence;
         state.audioBlockedByPolicy = false;
+        state.waitingForGesture = false;
         // When user explicitly unmutes, they become the candidate for audio focus
         this.audibleOwnerCompId = compId;
         this.requestGlobalAudioFocus(compId);
       } else {
+        state.audioBlockedByPolicy = false;
+        state.waitingForGesture = false;
         if (this.audibleOwnerCompId === compId) {
           this.audibleOwnerCompId = null;
           this.releaseGlobalAudioFocus(compId);
@@ -234,18 +297,28 @@
       }
       this.applyStateToElement(state);
       this.rebalanceAudioPlayback();
+      this.syncDocumentGestureCapture();
     }
 
     setUserVolume(compId, volume) {
       const state = this.components.get(compId);
       if (!state) return;
-      state.userVolume = Math.max(0, Math.min(100, Number(volume)));
+      const parsed = Number(volume);
+      if (!Number.isFinite(parsed)) return;
+      state.userVolume = Math.max(0, Math.min(100, parsed));
       if (state.userVolume === 0) {
         state.userMuted = true;
-        if (this.audibleOwnerCompId === compId) this.audibleOwnerCompId = null;
+        state.yieldedFocus = false;
+        state.audioBlockedByPolicy = false;
+        state.waitingForGesture = false;
+        if (this.audibleOwnerCompId === compId) {
+          this.audibleOwnerCompId = null;
+          this.releaseGlobalAudioFocus(compId);
+        }
       }
       this.applyStateToElement(state);
       this.rebalanceAudioPlayback();
+      this.syncDocumentGestureCapture();
     }
 
     setGlobalPause(paused) {
@@ -254,6 +327,7 @@
         state.pausedGlobally = this.pausedGlobally;
         this.applyStateToElement(state);
       }
+      this.syncDocumentGestureCapture();
     }
 
     setVisibilityPause(hidden) {
@@ -262,16 +336,25 @@
         state.pausedByVisibility = this.pausedByVisibility;
         this.applyStateToElement(state);
       }
+      this.syncDocumentGestureCapture();
     }
 
     async applyStateToElement(state) {
+      if (!state) return;
       const el = state.videoEl;
-      if (!el) return;
+      if (!el || el.isConnected === false) return;
 
-      const shouldBePaused = state.pausedByUser || state.pausedGlobally || state.pausedByVisibility || !state.playbackDesired;
+      const opSeq = (state._applyOpSeq = (state._applyOpSeq || 0) + 1);
+      const shouldBePaused =
+        state.pausedByUser ||
+        state.pausedGlobally ||
+        state.pausedByVisibility ||
+        !state.playbackDesired ||
+        state.isEligibleForPlayback === false ||
+        state.isUnloaded;
       const isAudibleOwner = this.audibleOwnerCompId === state.compId;
-      const shouldBeMuted = state.userMuted || !isAudibleOwner || state.audioBlockedByPolicy;
-      const targetVolume = Math.max(0, Math.min(1, state.userVolume / 100));
+      const shouldBeMuted = state.userMuted || !isAudibleOwner || state.audioBlockedByPolicy || state.yieldedFocus;
+      const targetVolume = Math.max(0, Math.min(1, normalizeVolume(state.userVolume, 35) / 100));
 
       el.volume = targetVolume;
       el.muted = shouldBeMuted;
@@ -281,6 +364,7 @@
         state.isPlaying = false;
         this.updateStatusLabel(state);
         this.notifyStateChange(state);
+        this.syncDocumentGestureCapture();
         return;
       }
 
@@ -288,6 +372,9 @@
       if (el.paused) {
         try {
           await el.play();
+          if (state._applyOpSeq !== opSeq || state.videoEl !== el || el.isConnected === false || !this.components.has(state.compId)) {
+            return;
+          }
           state.isPlaying = true;
           if (!shouldBeMuted) {
             state.audioBlockedByPolicy = false;
@@ -295,6 +382,9 @@
             state.lastErrorName = null;
           }
         } catch (err) {
+          if (state._applyOpSeq !== opSeq || state.videoEl !== el || el.isConnected === false || !this.components.has(state.compId)) {
+            return;
+          }
           state.lastErrorName = err?.name || "Error";
           // Firefox autoplay policy rejection (NotAllowedError)
           if (!shouldBeMuted && (err.name === "NotAllowedError" || /play|allowed/i.test(err.message || ""))) {
@@ -303,8 +393,14 @@
             el.muted = true; // Fall back to muted playback without modifying website DOM
             try {
               await el.play();
+              if (state._applyOpSeq !== opSeq || state.videoEl !== el || el.isConnected === false || !this.components.has(state.compId)) {
+                return;
+              }
               state.isPlaying = true;
             } catch (_) {
+              if (state._applyOpSeq !== opSeq || state.videoEl !== el || el.isConnected === false || !this.components.has(state.compId)) {
+                return;
+              }
               state.isPlaying = false;
             }
           } else {
@@ -315,10 +411,16 @@
         try {
           el.muted = false;
           await el.play();
+          if (state._applyOpSeq !== opSeq || state.videoEl !== el || el.isConnected === false || !this.components.has(state.compId)) {
+            return;
+          }
           state.audioBlockedByPolicy = false;
           state.waitingForGesture = false;
           state.lastErrorName = null;
         } catch (err) {
+          if (state._applyOpSeq !== opSeq || state.videoEl !== el || el.isConnected === false || !this.components.has(state.compId)) {
+            return;
+          }
           state.lastErrorName = err?.name || "Error";
           if (err.name === "NotAllowedError" || /play|allowed/i.test(err.message || "")) {
             state.audioBlockedByPolicy = true;
@@ -330,12 +432,19 @@
 
       this.updateStatusLabel(state);
       this.notifyStateChange(state);
+      this.syncDocumentGestureCapture();
     }
 
     rebalanceAudioPlayback() {
-      // Find candidate for audio focus: user wants audio, volume > 0, not blocked
+      // Find candidate for audio focus: user wants audio, volume > 0, eligible, not yielded
       const candidates = Array.from(this.components.values()).filter((st) =>
-        !st.userMuted && st.userVolume > 0 && !st.pausedByUser && !st.pausedGlobally && !st.pausedByVisibility
+        !st.userMuted &&
+        st.userVolume > 0 &&
+        !st.pausedByUser &&
+        !st.pausedGlobally &&
+        !st.pausedByVisibility &&
+        !st.yieldedFocus &&
+        st.isEligibleForPlayback !== false
       );
 
       candidates.sort((a, b) => b.lastAudioRequestedAt - a.lastAudioRequestedAt);
@@ -354,12 +463,13 @@
             st.videoEl.muted = true;
           } else if (!st.audioBlockedByPolicy) {
             st.videoEl.muted = false;
-            st.videoEl.volume = Math.max(0, Math.min(1, st.userVolume / 100));
+            st.videoEl.volume = Math.max(0, Math.min(1, normalizeVolume(st.userVolume, 35) / 100));
           }
         }
         this.updateStatusLabel(st);
         this.notifyStateChange(st);
       }
+      this.syncDocumentGestureCapture();
     }
 
     updateStatusLabel(state) {
@@ -372,7 +482,7 @@
         state.statusLabel = "audio-blocked";
       } else if (!state.isPlaying) {
         state.statusLabel = "paused-by-user";
-      } else if (state.userMuted || state.compId !== this.audibleOwnerCompId || state.videoEl?.muted) {
+      } else if (state.userMuted || state.yieldedFocus || state.compId !== this.audibleOwnerCompId || state.videoEl?.muted) {
         state.statusLabel = "playing-muted";
       } else {
         state.statusLabel = "playing-audio";
@@ -380,8 +490,14 @@
     }
 
     notifyStateChange(state) {
+      if (!state) return;
+      const snapshot = this.getVideoState(state.compId);
+      if (!snapshot) return;
+      const sig = JSON.stringify(snapshot);
+      if (state._lastNotifiedSig === sig) return;
+      state._lastNotifiedSig = sig;
       if (this.onStateChange) {
-        try { this.onStateChange(this.getVideoState(state.compId)); } catch (_) {}
+        try { this.onStateChange(snapshot); } catch (_) {}
       }
     }
 
@@ -400,6 +516,8 @@
         isUnloaded: st.isUnloaded,
         audioBlockedByPolicy: st.audioBlockedByPolicy,
         waitingForGesture: st.waitingForGesture,
+        yieldedFocus: Boolean(st.yieldedFocus),
+        isEligibleForPlayback: st.isEligibleForPlayback !== false,
         isAudibleOwner: st.compId === this.audibleOwnerCompId,
         statusLabel: st.statusLabel,
         effectiveMuted: Boolean(st.videoEl?.muted),
@@ -446,8 +564,11 @@
         this.audibleOwnerCompId = null;
       }
       for (const st of this.components.values()) {
-        if (st.videoEl && (!compId || st.compId === compId)) {
-          st.videoEl.muted = true;
+        if (!compId || st.compId === compId) {
+          st.yieldedFocus = true;
+          if (st.videoEl) {
+            st.videoEl.muted = true;
+          }
         }
         this.updateStatusLabel(st);
         this.notifyStateChange(st);
@@ -468,13 +589,11 @@
 
     destroy() {
       for (const state of this.components.values()) {
+        state._applyOpSeq = (state._applyOpSeq || 0) + 1;
         this.unbindVideoEvents(state);
       }
-      if (this.document && this._onUserInteraction && typeof this.document.removeEventListener === "function") {
-        this.document.removeEventListener("click", this._onUserInteraction, { capture: true });
-        this.document.removeEventListener("keydown", this._onUserInteraction, { capture: true });
-        this._onUserInteraction = null;
-      }
+      this.unbindDocumentGestureCapture();
+      this._onUserInteraction = null;
       this.components.clear();
       this.audibleOwnerCompId = null;
     }

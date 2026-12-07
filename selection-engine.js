@@ -21,7 +21,7 @@
   const UNSUITABLE_TAGS = new Set([
     "SCRIPT", "STYLE", "LINK", "META", "HEAD", "TITLE", "NOSCRIPT", "TEMPLATE",
     "INPUT", "TEXTAREA", "SELECT", "OPTION", "BUTTON", "LABEL",
-    "IMG", "VIDEO", "AUDIO", "CANVAS", "SVG", "PATH", "OBJECT", "EMBED",
+    "IMG", "PICTURE", "VIDEO", "AUDIO", "CANVAS", "SVG", "PATH", "OBJECT", "EMBED",
     "BR", "HR", "WBR", "MAP", "AREA", "PARAM", "SOURCE", "TRACK"
   ]);
 
@@ -101,6 +101,15 @@
         suitable: false,
         recommendedMode: "none",
         reason: "Extension interface or non-element node."
+      };
+    }
+
+    if (el.namespaceURI === "http://www.w3.org/2000/svg") {
+      return {
+        suitable: false,
+        recommendedMode: "none",
+        badgeText: "Can't put wallpaper here",
+        reason: "Vector graphics elements cannot hold a background. Try a larger section around it."
       };
     }
 
@@ -189,6 +198,15 @@
    */
   function generateHumanLabel(el, win = window) {
     if (!el || el.nodeType !== 1) return "Page Area";
+    if (el.namespaceURI === "http://www.w3.org/2000/svg") {
+      return {
+        suitable: false,
+        recommendedMode: "none",
+        badgeText: "Can't put wallpaper here",
+        reason: "Vector graphics elements cannot hold a background. Try a larger section around it."
+      };
+    }
+
     const doc = el.ownerDocument || document;
     const effectiveWin = doc.defaultView || win || window;
 
@@ -339,6 +357,15 @@
   function buildParentSignature(el, maxDepth = 4) {
     const chain = [];
     let curr = el.parentElement;
+    if (el.namespaceURI === "http://www.w3.org/2000/svg") {
+      return {
+        suitable: false,
+        recommendedMode: "none",
+        badgeText: "Can't put wallpaper here",
+        reason: "Vector graphics elements cannot hold a background. Try a larger section around it."
+      };
+    }
+
     const doc = el.ownerDocument || document;
     while (curr && curr !== doc.body && curr !== doc.documentElement && chain.length < maxDepth) {
       const tag = curr.tagName.toLowerCase();
@@ -383,6 +410,15 @@
   }
 
   function buildFallbackSelector(el) {
+    if (el.namespaceURI === "http://www.w3.org/2000/svg") {
+      return {
+        suitable: false,
+        recommendedMode: "none",
+        badgeText: "Can't put wallpaper here",
+        reason: "Vector graphics elements cannot hold a background. Try a larger section around it."
+      };
+    }
+
     const doc = el.ownerDocument || document;
     if (!el || el === doc.body || el === doc.documentElement) return "body";
     const stableId = extractStableId(el);
@@ -396,7 +432,8 @@
     const path = [];
     let curr = el;
     while (curr && curr !== doc.body && curr !== doc.documentElement && path.length < 5) {
-      const tag = curr.tagName.toLowerCase();
+      const rawTag = curr.tagName.toLowerCase();
+      const tag = (typeof CSS !== "undefined" && typeof CSS.escape === "function") ? CSS.escape(rawTag) : rawTag;
       const id = extractStableId(curr);
       if (id && typeof CSS !== "undefined" && CSS.escape) {
         path.unshift(`#${CSS.escape(id)}`);
@@ -667,7 +704,15 @@
       let frameEl = null;
       try {
         frameEl = rootDoc.querySelector(locator.context.frameSelector);
-      } catch (_) {}
+      } catch (_) {
+        return {
+          status: "missing",
+          element: null,
+          score: 0,
+          matchedSignals: [],
+          reason: "Invalid shadow root host selector."
+        };
+      }
       if (!frameEl) {
         return {
           status: "missing",
@@ -716,7 +761,15 @@
             reason: "Open shadow root host was not found on this page."
           };
         }
-      } catch (_) {}
+      } catch (_) {
+        return {
+          status: "missing",
+          element: null,
+          score: 0,
+          matchedSignals: [],
+          reason: "Invalid shadow root host selector."
+        };
+      }
     }
 
     const tagFilter = locator.tagName && /^[a-z0-9-]+$/i.test(locator.tagName) ? locator.tagName : "*";
@@ -732,7 +785,15 @@
         if (fallbackTarget && !candidates.includes(fallbackTarget)) {
           candidates.push(fallbackTarget);
         }
-      } catch (_) {}
+      } catch (_) {
+        return {
+          status: "missing",
+          element: null,
+          score: 0,
+          matchedSignals: [],
+          reason: "Invalid shadow root host selector."
+        };
+      }
     }
 
     const scored = [];
@@ -1086,20 +1147,28 @@
     const customizedElementToCompId = new Map();
     if (savedComponentsMap.root_page) {
       const rp = savedComponentsMap.root_page;
-      if (rp && rp.enabled !== false && ((Array.isArray(rp.playlist) && rp.playlist.length > 0) || rp.mediaId)) {
+      if (rp && rp.enabled !== false && ((Array.isArray(rp.playlist) && rp.playlist.length > 0) || rp.activeMediaId || rp.mediaId)) {
         customizedElementToCompId.set(body, "root_page");
       }
     }
     for (const [compId, cfg] of Object.entries(savedComponentsMap)) {
       if (compId === "root_page" || !cfg || !cfg.locator) continue;
-      const hasMedia = (Array.isArray(cfg.playlist) && cfg.playlist.length > 0) || Boolean(cfg.mediaId);
-      if (!hasMedia && cfg.enabled === false) continue;
+      const hasMedia = (Array.isArray(cfg.playlist) && cfg.playlist.length > 0) || Boolean(cfg.activeMediaId || cfg.mediaId);
+      if (!hasMedia || cfg.enabled === false) continue;
       try {
         const res = resolveComponentLocator(cfg.locator, rootDoc, win);
         if (res && res.element && !customizedElementToCompId.has(res.element)) {
           customizedElementToCompId.set(res.element, compId);
         }
-      } catch (_) {}
+      } catch (_) {
+        return {
+          status: "missing",
+          element: null,
+          score: 0,
+          matchedSignals: [],
+          reason: "Invalid shadow root host selector."
+        };
+      }
     }
 
     const nodes = [];
@@ -1339,7 +1408,7 @@
       overlayHost.id = "chameleon-selection-overlay-host";
       overlayHost.setAttribute("data-chameleon-owned", "true");
       overlayHost.style.cssText = "all: initial; position: fixed; inset: 0; pointer-events: none; z-index: 2147483645;";
-      shadow = overlayHost.attachShadow({ mode: "open" });
+      shadow = overlayHost.attachShadow({ mode: "closed" });
 
       const styleEl = document.createElement("style");
       styleEl.textContent = OVERLAY_STYLESHEET_TEXT;
@@ -1420,13 +1489,15 @@
       document.documentElement.appendChild(overlayHost);
 
       btnConfirmSelection.addEventListener("click", (e) => {
+        if (e && e.isTrusted === false) return;
         e.stopPropagation();
         if (!currentCandidateEl) return;
         const elWin = (currentCandidateEl.ownerDocument && currentCandidateEl.ownerDocument.defaultView) || window;
+        const suitability = assessElementSuitability(currentCandidateEl, elWin);
+        if (!suitability.suitable) return;
         const locator = createComponentLocator(currentCandidateEl, elWin, {
           frameSelector: currentFrameContext?.frameSelector || null
         });
-        const suitability = assessElementSuitability(currentCandidateEl, elWin);
         const targetEl = currentCandidateEl;
         stop();
         if (typeof options.onSelectConfirmed === "function") {
@@ -1435,6 +1506,7 @@
       });
 
       btnSelectParent.addEventListener("click", (e) => {
+        if (e && e.isTrusted === false) return;
         e.stopPropagation();
         const doc = (currentCandidateEl && currentCandidateEl.ownerDocument) || document;
         if (currentCandidateEl && currentCandidateEl.parentElement && currentCandidateEl !== doc.body) {
@@ -1445,13 +1517,17 @@
       });
 
       btnPickAnother.addEventListener("click", (e) => {
+        if (e && e.isTrusted === false) return;
         e.stopPropagation();
         isLockedConfirmation = false;
+        currentCandidateEl = null;
+        currentFrameContext = null;
         confirmBar.style.display = "none";
         highlightBox.classList.remove("locked");
       });
 
       btnCancelSelection.addEventListener("click", (e) => {
+        if (e && e.isTrusted === false) return;
         e.stopPropagation();
         stop();
         if (typeof options.onCancel === "function") options.onCancel();
@@ -1474,7 +1550,16 @@
 
     function updateVisualHighlight(el, frameCtx = null) {
       if (!el || !highlightBox || !hudBadge) return;
-      const doc = el.ownerDocument || document;
+      if (el.namespaceURI === "http://www.w3.org/2000/svg") {
+      return {
+        suitable: false,
+        recommendedMode: "none",
+        badgeText: "Can't put wallpaper here",
+        reason: "Vector graphics elements cannot hold a background. Try a larger section around it."
+      };
+    }
+
+    const doc = el.ownerDocument || document;
       const win = doc.defaultView || window;
       const rawRect = el.getBoundingClientRect();
       const frameRect = frameCtx && frameCtx.frameEl ? frameCtx.frameEl.getBoundingClientRect() : { left: 0, top: 0 };
@@ -1522,6 +1607,8 @@
 
       if (rafId) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (!isActive || isLockedConfirmation) return;
         const meaningful = findMeaningfulTarget(rawTarget);
         currentCandidateEl = meaningful;
         currentFrameContext = frameCtx;
@@ -1531,9 +1618,15 @@
 
     function handleClickInContext(e, frameCtx = null) {
       if (!isActive) return;
+      if (e && e.isTrusted === false) return;
       if (overlayHost && (e.target === overlayHost || overlayHost.contains(e.target))) return;
       const studioHost = document.getElementById("chameleon-bg-studio-host");
       if (studioHost && (e.target === studioHost || studioHost.contains(e.target))) return;
+
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
 
       if (!currentCandidateEl) {
         currentCandidateEl = findMeaningfulTarget(e.target);
@@ -1575,6 +1668,7 @@
 
     function onKeyDownCapture(e) {
       if (!isActive) return;
+      if (e && e.isTrusted === false) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -1668,7 +1762,15 @@
           entry.doc.removeEventListener("click", entry.clickFn, true);
           entry.doc.removeEventListener("keydown", onKeyDownCapture, true);
           entry.doc.removeEventListener("scroll", onScrollUpdate, { capture: true });
-        } catch (_) {}
+        } catch (_) {
+        return {
+          status: "missing",
+          element: null,
+          score: 0,
+          matchedSignals: [],
+          reason: "Invalid shadow root host selector."
+        };
+      }
       }
       boundFrameDocs.length = 0;
 

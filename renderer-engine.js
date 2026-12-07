@@ -47,17 +47,15 @@
       width: 100% !important; height: 100% !important;
       pointer-events: none !important; margin: 0 !important; padding: 0 !important; border: none !important;
     }
-    [data-chameleon-text-contrast="dynamic-invert"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, div, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable="true"]):not([contenteditable="true"] *) {
+    [data-chameleon-text-contrast="dynamic-invert"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, div, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable]:not([contenteditable="false"])):not([contenteditable]:not([contenteditable="false"]) *) {
       color: var(--chameleon-fg-primary, #f8fafc) !important;
       text-shadow: var(--chameleon-fg-shadow, 0 1px 2px rgba(2, 6, 23, 0.9), 0 0 8px rgba(2, 6, 23, 0.55)) !important;
-      transition: color 0.35s ease, text-shadow 0.35s ease !important;
     }
     [data-chameleon-text-contrast="dynamic-invert"] a:not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not([role="button"]):not([role="button"] *) {
       color: var(--chameleon-fg-link, #93c5fd) !important;
       text-shadow: var(--chameleon-fg-shadow, 0 1px 2px rgba(2, 6, 23, 0.9), 0 0 8px rgba(2, 6, 23, 0.55)) !important;
-      transition: color 0.35s ease, text-shadow 0.35s ease !important;
     }
-    [data-chameleon-text-contrast="force-light"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, div, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable="true"]):not([contenteditable="true"] *) {
+    [data-chameleon-text-contrast="force-light"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, div, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable]:not([contenteditable="false"])):not([contenteditable]:not([contenteditable="false"]) *) {
       color: #f8fafc !important;
       text-shadow: 0 1px 3px rgba(2, 6, 23, 0.92), 0 0 10px rgba(2, 6, 23, 0.62) !important;
     }
@@ -80,6 +78,49 @@
   // =========================================================================
   // WCAG 2.1 LUMINANCE, COMPOSITING & ADAPTIVE FOREGROUND PALETTE HELPERS
   // =========================================================================
+  let colorProbeCtx = null;
+  const cssColorParseCache = new Map();
+
+  function parseCssColorViaCanvas(raw) {
+    if (cssColorParseCache.has(raw)) {
+      return cssColorParseCache.get(raw);
+    }
+    let parsed = null;
+    if (typeof document !== "undefined" && typeof document.createElement === "function") {
+      try {
+        if (!colorProbeCtx) {
+          const canvas = document.createElement("canvas");
+          canvas.width = 1;
+          canvas.height = 1;
+          colorProbeCtx = canvas.getContext("2d", { willReadFrequently: true });
+        }
+        if (colorProbeCtx) {
+          colorProbeCtx.fillStyle = "rgb(1, 2, 3)";
+          colorProbeCtx.fillStyle = raw;
+          const norm1 = colorProbeCtx.fillStyle;
+          colorProbeCtx.fillStyle = "rgb(4, 5, 6)";
+          colorProbeCtx.fillStyle = raw;
+          const norm2 = colorProbeCtx.fillStyle;
+          if (norm1 === norm2) {
+            colorProbeCtx.clearRect(0, 0, 1, 1);
+            colorProbeCtx.fillStyle = raw;
+            colorProbeCtx.fillRect(0, 0, 1, 1);
+            const px = colorProbeCtx.getImageData(0, 0, 1, 1).data;
+            parsed = { r: px[0], g: px[1], b: px[2], a: px[3] / 255 };
+          }
+        }
+      } catch (_) {
+        parsed = null;
+      }
+    }
+    if (cssColorParseCache.size >= 512) {
+      const oldest = cssColorParseCache.keys().next().value;
+      cssColorParseCache.delete(oldest);
+    }
+    cssColorParseCache.set(raw, parsed);
+    return parsed;
+  }
+
   function parseCssColorToRgba(colorStr) {
     if (!colorStr || typeof colorStr !== "string") return null;
     const raw = colorStr.trim().toLowerCase();
@@ -121,13 +162,13 @@
       return { r, g, b, a };
     }
 
-    return null;
+    return parseCssColorViaCanvas(raw);
   }
 
   function computeRelativeLuminance(r, g, b) {
     const toLinear = (c) => {
       const s = Math.max(0, Math.min(255, Number(c) || 0)) / 255;
-      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
     };
     return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
   }
@@ -137,6 +178,9 @@
     const darker = Math.min(Number(lumA) || 0, Number(lumB) || 0);
     return (lighter + 0.05) / (darker + 0.05);
   }
+
+  const LIGHT_FG_LUM = computeRelativeLuminance(248, 250, 252);
+  const DARK_FG_LUM = computeRelativeLuminance(15, 23, 42);
 
   function extractGradientAverageRgb(gradientStr) {
     if (!gradientStr || typeof gradientStr !== "string") return null;
@@ -211,11 +255,13 @@
 
     let polarity;
     if (previousPolarity === "dark") {
-      polarity = lum < 0.46 ? "light" : "dark";
+      polarity = lum < 0.16 ? "light" : "dark";
     } else if (previousPolarity === "light") {
-      polarity = lum > 0.56 ? "dark" : "light";
+      polarity = lum > 0.23 ? "dark" : "light";
     } else {
-      polarity = lum >= 0.52 ? "dark" : "light";
+      const lightContrast = computeContrastRatio(lum, LIGHT_FG_LUM);
+      const darkContrast = computeContrastRatio(lum, DARK_FG_LUM);
+      polarity = darkContrast >= lightContrast ? "dark" : "light";
     }
 
     if (polarity === "dark") {
@@ -253,6 +299,7 @@
     const urlToConsumers = new Map();
     const ownerToUrl = new Map();
     const componentResolutionStatus = new Map();
+    const injectedFrameStyleDocs = new Set();
 
     let globalSettings = {
       extensionEnabled: true,
@@ -269,6 +316,36 @@
     let visibilityListenerBound = false;
     let rebalancePromise = null;
     let rebalanceQueued = false;
+    let applyRunToken = 0;
+
+    const ALLOWED_FIT_MODES = new Set(["cover", "contain", "fill", "repeat", "none", "scale-down"]);
+
+    function finiteNum(val, fallback) {
+      const n = Number(val);
+      return Number.isFinite(n) ? n : fallback;
+    }
+
+    function isReducedMotionPaused() {
+      try {
+        return Boolean(
+          globalSettings.respectReducedMotion &&
+          win &&
+          typeof win.matchMedia === "function" &&
+          win.matchMedia("(prefers-reduced-motion: reduce)")?.matches
+        );
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function isSafeCssGradient(val) {
+      if (typeof val !== "string") return false;
+      const trimmed = val.trim();
+      if (!trimmed || trimmed.length > 1000) return false;
+      if (!/^(?:repeating-)?(?:linear|radial|conic)-gradient\(/i.test(trimmed)) return false;
+      if (/(?:url\s*\(|expression\s*\(|javascript:|data:|@import|[;{}<>\\])/i.test(trimmed)) return false;
+      return true;
+    }
 
     const videoManagerApi = (typeof ChameleonVideoManager !== "undefined" ? ChameleonVideoManager : globalScope.ChameleonVideoManager);
     const videoPlaybackManager = videoManagerApi && typeof videoManagerApi.createVideoPlaybackManager === "function"
@@ -536,11 +613,23 @@
       if (!layer || !layer.targetEl || !layer.wrapEl || layer.mode !== "mode-b") return;
       const ownerWin = layer.ownerWin || win;
       const viewportH = Math.max(120, Number(ownerWin?.innerHeight) || 900);
+
+      // Collapse wrapEl height before reading scrollHeight so our own layer never inflates scrollHeight
+      layer.wrapEl.style.setProperty("height", "0px", "important");
+
+      let overflowY = "";
+      try {
+        overflowY = ownerWin && typeof ownerWin.getComputedStyle === "function"
+          ? String(ownerWin.getComputedStyle(layer.targetEl).overflowY || "").toLowerCase()
+          : "";
+      } catch (_) {}
+      const isScrollContainer = overflowY === "auto" || overflowY === "scroll";
+
       const clientH = Math.max(0, Number(layer.targetEl.clientHeight) || 0);
       const scrollH = Math.max(0, Number(layer.targetEl.scrollHeight) || 0);
       const sh = Math.max(scrollH, clientH);
 
-      if (sh > 0 && scrollH > clientH * 1.05) {
+      if (isScrollContainer && sh > 0 && scrollH > clientH * 1.05) {
         layer.wrapEl.style.setProperty("height", `${sh}px`, "important");
       } else {
         layer.wrapEl.style.setProperty("height", "100%", "important");
@@ -549,7 +638,7 @@
       // Pin the inner sticky stage to the visible panel/viewport height so background
       // images and videos never zoom in progressively as long pages or chat threads grow.
       if (layer.stageEl) {
-        if (clientH > 0 && scrollH > clientH * 1.05) {
+        if (isScrollContainer && clientH > 0 && scrollH > clientH * 1.05) {
           const visibleH = Math.max(120, Math.round(Math.min(clientH, viewportH)));
           layer.stageEl.style.setProperty("height", `${visibleH}px`, "important");
         } else if (clientH > viewportH * 1.05) {
@@ -574,7 +663,11 @@
           while (rebalanceQueued) {
             rebalanceQueued = false;
             const maxVideos = Math.max(1, Number(globalSettings.maxConcurrentVideos) || 2);
-            const globallyPaused = Boolean(doc.hidden || globalSettings.pauseAllBackgroundVideos === true);
+            const globallyPaused = Boolean(
+              doc.hidden ||
+              globalSettings.pauseAllBackgroundVideos === true ||
+              isReducedMotionPaused()
+            );
             const allVideoLayers = Array.from(activeLayers.values()).filter((layer) =>
               layer.videoState !== "disposed" && layer.videoEl && layer.mediaType === "video"
             );
@@ -603,9 +696,12 @@
 
             for (const layer of allVideoLayers) {
               const eligibleToPlay = eligibleSet.has(layer);
+              if (videoPlaybackManager && typeof videoPlaybackManager.setVideoEligibility === "function") {
+                videoPlaybackManager.setVideoEligibility(layer.compId, eligibleToPlay, { apply: false });
+              }
               const wantsAudio = layer.config?.videoMuted === false && Number(layer.config?.videoVolume ?? 35) > 0;
               const isAudibleOwner = layer.compId === audibleOwnerCompId && wantsAudio;
-              const volume = Math.max(0, Math.min(1, Number(layer.config?.videoVolume ?? 35) / 100));
+              const volume = Math.max(0, Math.min(1, finiteNum(layer.config?.videoVolume, 35) / 100));
 
               if (!eligibleToPlay) {
                 layer.videoEl.muted = true;
@@ -622,7 +718,23 @@
               if (layer.videoState === "unloaded" || layer.videoUnloaded) {
                 await restoreUnloadedVideoSource(layer);
               }
-              if (layer.videoState === "disposed" || !layer.videoEl) continue;
+              if (rebalanceQueued) break;
+              if (layer.videoState === "disposed" || !layer.videoEl || layer.videoState === "failed" || layer.videoUnloaded) {
+                continue;
+              }
+              if (
+                doc.hidden ||
+                globalSettings.pauseAllBackgroundVideos === true ||
+                isReducedMotionPaused() ||
+                layer.isIntersecting === false ||
+                layer.config?.videoPaused === true ||
+                layer.waitingAtEndForRotation
+              ) {
+                if (!layer.videoEl.paused) layer.videoEl.pause();
+                layer.videoState = "paused";
+                continue;
+              }
+
               layer.videoEl.volume = volume;
               layer.videoEl.muted = !isAudibleOwner;
               layer.videoState = "active";
@@ -630,8 +742,24 @@
               if (layer.videoEl.paused) {
                 try {
                   await layer.videoEl.play();
+                  if (rebalanceQueued) break;
+                  if (layer.videoState === "disposed" || !layer.videoEl || layer.videoUnloaded) continue;
+                  if (
+                    doc.hidden ||
+                    globalSettings.pauseAllBackgroundVideos === true ||
+                    isReducedMotionPaused() ||
+                    layer.isIntersecting === false ||
+                    layer.config?.videoPaused === true ||
+                    layer.waitingAtEndForRotation
+                  ) {
+                    layer.videoEl.pause();
+                    layer.videoState = "paused";
+                    continue;
+                  }
                   layer.audioPlaybackBlocked = false;
                 } catch (_) {
+                  if (rebalanceQueued) break;
+                  if (layer.videoState === "disposed" || !layer.videoEl || layer.videoUnloaded) continue;
                   // Never bypass autoplay policy. If audible playback is rejected,
                   // fall back to muted playback and suppress repeated attempts until
                   // the user changes the audio preference.
@@ -645,9 +773,23 @@
                   try {
                     layer.videoEl.muted = true;
                     await layer.videoEl.play();
-                    layer.videoState = "active";
+                    if (rebalanceQueued) break;
+                    if (layer.videoState === "disposed" || !layer.videoEl || layer.videoUnloaded) continue;
+                    if (
+                      doc.hidden ||
+                      globalSettings.pauseAllBackgroundVideos === true ||
+                      isReducedMotionPaused() ||
+                      layer.isIntersecting === false ||
+                      layer.config?.videoPaused === true ||
+                      layer.waitingAtEndForRotation
+                    ) {
+                      layer.videoEl.pause();
+                      layer.videoState = "paused";
+                    } else {
+                      layer.videoState = "active";
+                    }
                   } catch (_) {
-                    layer.videoState = "paused";
+                    if (layer.videoState !== "disposed") layer.videoState = "paused";
                   }
                 }
               } else if (!isAudibleOwner) {
@@ -794,6 +936,9 @@
       const intervalSec = Number(cfg.rotationIntervalSec || 0);
       layer.nextRotationAt = intervalSec > 0 ? Date.now() + intervalSec * 1000 : null;
       await mountOrUpdateMediaOnLayer(layer, nextMediaId);
+      if (layer.videoState !== "disposed") {
+        applyVisualAdjustments(layer);
+      }
     }
 
     async function tickUnifiedPlaylistScheduler(forceAdvanceAll = false) {
@@ -830,8 +975,13 @@
     // 6. LAYER CREATION, STYLING & 3-MODE RENDERING
     // =======================================================================
     async function applySiteCustomizations(siteConfig, settings = {}, selectionEngine = null) {
+      const runToken = ++applyRunToken;
       globalSettings = { ...globalSettings, ...settings };
       componentResolutionStatus.clear();
+
+      if (videoPlaybackManager && typeof videoPlaybackManager.setGlobalPause === "function") {
+        videoPlaybackManager.setGlobalPause(globalSettings.pauseAllBackgroundVideos === true || isReducedMotionPaused());
+      }
 
       if (!globalSettings.extensionEnabled || !siteConfig || siteConfig.enabled === false) {
         teardownAllLayers();
@@ -852,6 +1002,7 @@
       }
 
       for (const [compId, compCfg] of Object.entries(componentsMap)) {
+        if (runToken !== applyRunToken) return getDiagnostics();
         if (!compCfg || compCfg.enabled === false) continue;
         const playlist = getEffectivePlaylist(compCfg);
         if (playlist.length === 0) {
@@ -866,15 +1017,23 @@
           fallbackSelector: compId === "root_page" ? "body" : compId
         };
 
-        let resolution = {
-          status: "matched",
-          element: compId === "root_page" || compId === "body" ? doc.body : doc.querySelector(locator.fallbackSelector || compId),
-          score: 100,
-          reason: "Direct match"
-        };
-
+        let resolution;
         if (selectionEngine && typeof selectionEngine.resolveComponentLocator === "function") {
           resolution = selectionEngine.resolveComponentLocator(locator, doc, win);
+        } else {
+          let matchedEl = null;
+          if (compId === "root_page" || compId === "body" || locator.isWholePage) {
+            matchedEl = doc.body;
+          } else {
+            try {
+              matchedEl = doc.querySelector(locator.fallbackSelector || compId);
+            } catch (_) {
+              matchedEl = null;
+            }
+          }
+          resolution = matchedEl
+            ? { status: "matched", element: matchedEl, score: 100, reason: "Direct match" }
+            : { status: "missing", element: null, score: 0, reason: "Could not locate element." };
         }
 
         componentResolutionStatus.set(compId, {
@@ -890,11 +1049,14 @@
           continue;
         }
 
-        await renderComponentLayer(compId, resolution.element, compCfg, selectionEngine);
+        await renderComponentLayer(compId, resolution.element, compCfg, selectionEngine, runToken);
+        if (runToken !== applyRunToken) return getDiagnostics();
       }
 
+      if (runToken !== applyRunToken) return getDiagnostics();
       ensureUnifiedScheduler();
       await rebalanceActiveVideos();
+      if (runToken !== applyRunToken) return getDiagnostics();
       onStatusChange(getDiagnostics());
       return getDiagnostics();
     }
@@ -912,6 +1074,7 @@
 
     function ensureFrameStylesheet(targetDoc) {
       if (!targetDoc || targetDoc === doc || !targetDoc.head) return;
+      injectedFrameStyleDocs.add(targetDoc);
       if (targetDoc.getElementById("chameleon-frame-layer-styles")) return;
       const style = targetDoc.createElement("style");
       style.id = "chameleon-frame-layer-styles";
@@ -920,7 +1083,18 @@
       targetDoc.head.appendChild(style);
     }
 
-    async function renderComponentLayer(compId, targetEl, compCfg, selectionEngine) {
+    function removeUnusedFrameStylesheet(targetDoc) {
+      if (!targetDoc || targetDoc === doc) return;
+      for (const layer of activeLayers.values()) {
+        if (layer.ownerDoc === targetDoc && layer.videoState !== "disposed") return;
+      }
+      injectedFrameStyleDocs.delete(targetDoc);
+      try {
+        targetDoc.getElementById("chameleon-frame-layer-styles")?.remove();
+      } catch (_) {}
+    }
+
+    async function renderComponentLayer(compId, targetEl, compCfg, selectionEngine, expectedRunToken = null) {
       const ownerDoc = targetEl.ownerDocument || doc;
       const ownerWin = ownerDoc.defaultView || win;
       ensureFrameStylesheet(ownerDoc);
@@ -943,7 +1117,7 @@
       const mode = compCfg.renderModeOverride || suitability.recommendedMode || (targetEl === doc.body ? "mode-a" : "mode-b");
       let layer = activeLayers.get(compId);
 
-      if (layer && (layer.targetEl !== targetEl || layer.mode !== mode || (layer.wrapEl && !targetEl.contains(layer.wrapEl)))) {
+      if (layer && (layer.targetEl !== targetEl || layer.requestedMode !== mode || (layer.wrapEl && !targetEl.contains(layer.wrapEl)))) {
         removeLayer(compId);
         layer = null;
       }
@@ -958,7 +1132,16 @@
         if (audioPreferenceChanged) layer.audioPlaybackBlocked = false;
         layer.config = compCfg;
         if (layer.videoEl && videoPlaybackManager) {
-          videoPlaybackManager.registerVideo(compId, layer.videoEl, compCfg);
+          videoPlaybackManager.registerVideo(compId, layer.videoEl, {
+            ...compCfg,
+            isEligibleForPlayback: Boolean(
+              layer.isIntersecting !== false &&
+              !layer.waitingAtEndForRotation &&
+              !doc.hidden &&
+              !globalSettings.pauseAllBackgroundVideos &&
+              !isReducedMotionPaused()
+            )
+          });
         }
       }
 
@@ -987,13 +1170,40 @@
       }
 
       const intervalSec = Number(compCfg.rotationIntervalSec || 0);
-      if (intervalSec > 0 && playlist.length > 1 && !layer.nextRotationAt) {
-        layer.nextRotationAt = Date.now() + intervalSec * 1000;
-      } else if (intervalSec <= 0) {
+      if (intervalSec <= 0 || playlist.length <= 1) {
         layer.nextRotationAt = null;
+        layer.rotationPendingUntilVideoEnds = false;
+        layer.waitingAtEndForRotation = false;
+      } else if (!layer.nextRotationAt || layer.lastRotationIntervalSec !== intervalSec) {
+        layer.nextRotationAt = Date.now() + intervalSec * 1000;
+      }
+      layer.lastRotationIntervalSec = intervalSec;
+
+      if (compCfg.rotationWaitForVideoEnd !== true) {
+        layer.rotationPendingUntilVideoEnds = false;
+        layer.waitingAtEndForRotation = false;
       }
 
       await mountOrUpdateMediaOnLayer(layer, desiredMediaId);
+      if (expectedRunToken !== null && expectedRunToken !== applyRunToken) return;
+      if (layer.videoState === "disposed") return;
+
+      if (layer.videoEl) {
+        const userLoopStartSec = Math.max(0, finiteNum(compCfg.videoLoopStartSec, 0));
+        const userLoopEndSec = Math.max(0, finiteNum(compCfg.videoLoopEndSec, 0));
+        if (userLoopEndSec > 0.25 && userLoopEndSec > userLoopStartSec + 0.2) {
+          layer.effectiveVideoEndSec = userLoopEndSec;
+          layer._userLoopEndActive = true;
+        } else if (layer._userLoopEndActive) {
+          layer._userLoopEndActive = false;
+          layer.effectiveVideoEndSec = null;
+          const vDur = Number(layer._parsedVideoTrackDuration || 0);
+          if (vDur > 0.25 && Number.isFinite(layer.videoEl.duration) && layer.videoEl.duration > vDur + 0.08) {
+            layer.effectiveVideoEndSec = Math.max(0.25, vDur - 0.06);
+          }
+        }
+      }
+
       applyVisualAdjustments(layer);
     }
 
@@ -1004,6 +1214,7 @@
         targetEl,
         ownerDoc,
         ownerWin,
+        requestedMode: mode,
         mode,
         config: compCfg,
         wrapEl: null,
@@ -1022,14 +1233,18 @@
         isIntersecting: true,
         playlistIndex: 0,
         nextRotationAt: null,
+        lastRotationIntervalSec: Number(compCfg?.rotationIntervalSec || 0),
         selectedOnRefresh: false,
         rotationPendingUntilVideoEnds: false,
         waitingAtEndForRotation: false,
+        hasCompletedCleanLoop: false,
+        _userLoopEndActive: false,
         softenedAncestors: [],
         opaqueSurfaceEls: new Set(),
         hoverOpaqueEls: new Set(),
         opaqueSurfaceObserver: null,
         opaqueSurfaceScanTimer: null,
+        opaqueSurfaceFirstPendingAt: 0,
         opaqueSurfacePointerOverHandler: null,
         opaqueSurfacePointerOutHandler: null,
         adaptiveContrastTimer: null,
@@ -1039,7 +1254,8 @@
         lastAdaptivePolarity: null,
         lastAppliedPaletteKey: null,
         baseSurfaceRgb: null,
-        activeGradientStr: null
+        activeGradientStr: null,
+        winResizeHandler: null
       };
 
       if (mode === "mode-a" || mode === "mode-b") {
@@ -1059,7 +1275,11 @@
         stageEl.appendChild(tintEl);
         wrapEl.appendChild(stageEl);
 
-        targetEl.insertBefore(wrapEl, targetEl.firstChild);
+        if (mode === "mode-b") {
+          targetEl.appendChild(wrapEl);
+        } else {
+          targetEl.insertBefore(wrapEl, targetEl.firstChild);
+        }
         layer.wrapEl = wrapEl;
         layer.stageEl = stageEl;
         layer.tintEl = tintEl;
@@ -1073,6 +1293,21 @@
       }
 
       return layer;
+    }
+
+    function hasFixedDescendant(el, ownerWin, maxCheck = 120) {
+      if (!el || typeof el.querySelectorAll !== "function" || !ownerWin || typeof ownerWin.getComputedStyle !== "function") {
+        return false;
+      }
+      try {
+        const nodes = el.querySelectorAll("*");
+        const limit = Math.min(nodes.length, maxCheck);
+        for (let i = 0; i < limit; i++) {
+          const cs = ownerWin.getComputedStyle(nodes[i]);
+          if (cs && cs.position === "fixed") return true;
+        }
+      } catch (_) {}
+      return false;
     }
 
     function configureHostElementForMode(layer) {
@@ -1096,31 +1331,36 @@
         setRecordedInlineStyle(ownerDoc.body, "background-color", "transparent", "important", compId);
         setRecordedInlineStyle(ownerDoc.body, "isolation", "isolate", "important", compId);
 
-        if (config.softenOpaqueWrappers !== false) {
+        if (config.softenOpaqueWrappers === false) {
+          for (const anc of layer.softenedAncestors || []) {
+            restoreElementInlineStyles(anc, compId);
+          }
+          layer.softenedAncestors = [];
+        } else {
           const topContainers = Array.from(ownerDoc.querySelectorAll("body > div, body > main, #app, #root, main")).slice(0, 6);
           const vw = Math.max(ownerWin.innerWidth || 1024, 1);
-          const backdropBlurPx = Math.max(0, Math.min(24, Number(config.backdropBlurPx ?? 0)));
+          const backdropBlurPx = Math.max(0, Math.min(24, finiteNum(config.backdropBlurPx, 0)));
           for (const el of topContainers) {
             if (el.hasAttribute("data-chameleon-owned")) continue;
             const rect = el.getBoundingClientRect();
             if (rect.width < vw * 0.8) continue;
             const computedBg = ownerWin.getComputedStyle(el).backgroundColor;
-            if (computedBg && computedBg !== "rgba(0, 0, 0, 0)" && computedBg !== "transparent") {
-              const rgbMatch = computedBg.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[\s,/]+([0-9.]+))?\s*\)/);
-              if (rgbMatch) {
-                const alpha = rgbMatch[4] !== undefined ? parseFloat(rgbMatch[4]) : 1;
-                if (alpha > 0.88) {
-                  setRecordedInlineStyle(el, "background-color", `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, 0.72)`, "", compId);
-                  if (backdropBlurPx > 0) {
-                    setRecordedInlineStyle(el, "backdrop-filter", `blur(${backdropBlurPx}px)`, "", compId);
-                  } else {
-                    restoreElementInlineStyles(el, compId);
-                    setRecordedInlineStyle(el, "background-color", `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, 0.72)`, "", compId);
-                  }
-                  if (!layer.softenedAncestors.includes(el)) {
-                    layer.softenedAncestors.push(el);
-                  }
-                }
+            const parsedBg = parseCssColorToRgba(computedBg);
+            if (parsedBg && parsedBg.a > 0.88) {
+              setRecordedInlineStyle(
+                el,
+                "background-color",
+                `rgba(${Math.round(parsedBg.r)}, ${Math.round(parsedBg.g)}, ${Math.round(parsedBg.b)}, 0.72)`,
+                "",
+                compId
+              );
+              if (backdropBlurPx > 0 && !hasFixedDescendant(el, ownerWin)) {
+                setRecordedInlineStyle(el, "backdrop-filter", `blur(${backdropBlurPx}px)`, "", compId);
+              } else {
+                restoreElementInlineStyleProperty(el, "backdrop-filter", compId);
+              }
+              if (!layer.softenedAncestors.includes(el)) {
+                layer.softenedAncestors.push(el);
               }
             }
           }
@@ -1144,6 +1384,13 @@
             }
           };
           targetEl.addEventListener("scroll", layer.scrollSyncHandler, { passive: true });
+        }
+        if (!layer.winResizeHandler && ownerWin && typeof ownerWin.addEventListener === "function") {
+          layer.winResizeHandler = () => {
+            if (layer.videoState === "disposed" || layer.mode !== "mode-b") return;
+            syncLayerGeometry(layer);
+          };
+          ownerWin.addEventListener("resize", layer.winResizeHandler, { passive: true });
         }
       }
     }
@@ -1223,7 +1470,10 @@
       const blob = recordBundle.blob || null;
       layer.rotationPendingUntilVideoEnds = false;
       layer.waitingAtEndForRotation = false;
+      layer.hasCompletedCleanLoop = false;
+      layer._userLoopEndActive = false;
       layer.effectiveVideoEndSec = null;
+      layer._parsedVideoTrackDuration = null;
       layer._lastLoopRestartAt = 0;
       layer.cachedMediaRgb = null;
       layer.activeGradientStr = null;
@@ -1235,6 +1485,9 @@
         // Promote mode-c container to mode-b so <video> can be mounted
         const tag = (layer.targetEl?.tagName || "").toUpperCase();
         if (!["IMG", "INPUT", "BR", "HR", "IFRAME", "VIDEO", "AUDIO", "CANVAS"].includes(tag)) {
+          for (const prop of ["background-image", "background-size", "background-repeat", "background-position"]) {
+            restoreElementInlineStyleProperty(layer.targetEl, prop, layer.compId);
+          }
           layer.mode = "mode-b";
           const ownerDoc = layer.ownerDoc || doc;
           const wrapEl = ownerDoc.createElement("div");
@@ -1250,18 +1503,28 @@
           tintEl.setAttribute("data-chameleon-owned", "true");
           stageEl.appendChild(tintEl);
           wrapEl.appendChild(stageEl);
-          layer.targetEl.insertBefore(wrapEl, layer.targetEl.firstChild);
+          layer.targetEl.appendChild(wrapEl);
           layer.wrapEl = wrapEl;
           layer.stageEl = stageEl;
           layer.tintEl = tintEl;
+          if (sharedIntersectionObserver) {
+            try { sharedIntersectionObserver.observe(layer.targetEl); } catch (_) {}
+          }
+          if (sharedResizeObserver) {
+            try { sharedResizeObserver.observe(layer.targetEl); } catch (_) {}
+          }
           configureHostElementForMode(layer);
         }
       }
 
       if (layer.mode === "mode-c") {
+        if (layer.mediaType === "video") {
+          layer.videoState = "failed";
+          return;
+        }
         layer.videoState = "paused";
-        if (rec.mediaType === "preset" && rec.gradient) {
-          setRecordedInlineStyle(layer.targetEl, "background-image", rec.gradient, "important", layer.compId);
+        if (rec.mediaType === "preset" && isSafeCssGradient(rec.gradient)) {
+          setRecordedInlineStyle(layer.targetEl, "background-image", rec.gradient.trim(), "important", layer.compId);
         } else if (blob) {
           const objUrl = acquireObjectUrlForOwner(blob, layer.ownerKey);
           layer.objectUrl = objUrl;
@@ -1276,7 +1539,7 @@
         videoEl.className = "chameleon-bg-media";
         videoEl.setAttribute("data-chameleon-owned", "true");
         videoEl.muted = true; // Always start muted; preferences are applied by the shared playback manager.
-        videoEl.volume = Math.max(0, Math.min(1, Number(layer.config?.videoVolume ?? 35) / 100));
+        videoEl.volume = Math.max(0, Math.min(1, finiteNum(layer.config?.videoVolume, 35) / 100));
         const shouldPlayOnce = layer.config?.rotationWaitForVideoEnd === true &&
           Number(layer.config?.rotationIntervalSec || 0) > 0 &&
           Array.isArray(layer.config?.playlist) &&
@@ -1290,7 +1553,6 @@
 
         const objUrl = acquireObjectUrlForOwner(blob, layer.ownerKey);
         layer.objectUrl = objUrl;
-        layer.sourceBlob = blob;
         videoEl.src = objUrl;
         layer.videoState = "paused";
         layer.savedCurrentTime = 0;
@@ -1298,10 +1560,11 @@
         // Pre-compute exact video track duration from MP4 container (`moov -> trak -> mdhd/tkhd/elst/stts/stsz`)
         // or apply user-configured Loop End Cutoff (`videoLoopEndSec`) so even the VERY FIRST loop wraps
         // immediately where the visual video ends without playing a trailing audio tail on a frozen frame!
-        const userLoopStartSec = Math.max(0, Number(layer.config?.videoLoopStartSec || 0));
-        const userLoopEndSec = Math.max(0, Number(layer.config?.videoLoopEndSec || 0));
+        const userLoopStartSec = Math.max(0, finiteNum(layer.config?.videoLoopStartSec, 0));
+        const userLoopEndSec = Math.max(0, finiteNum(layer.config?.videoLoopEndSec, 0));
         if (userLoopEndSec > 0.25 && userLoopEndSec > userLoopStartSec + 0.2) {
           layer.effectiveVideoEndSec = userLoopEndSec;
+          layer._userLoopEndActive = true;
         } else if (rec && typeof rec.videoTrackDuration === "number" && rec.videoTrackDuration > 0.25) {
           if (!rec.audioTrackDuration || rec.audioTrackDuration > rec.videoTrackDuration + 0.08) {
             layer.effectiveVideoEndSec = Math.max(0.25, rec.videoTrackDuration - 0.06);
@@ -1317,9 +1580,11 @@
         ) {
           globalScope.ChameleonStorageService.extractMp4TrackDurations(blob).then((mp4Meta) => {
             if (layer.videoState === "disposed" || layer.videoEl !== videoEl || !mp4Meta) return;
-            const cfgEnd = Math.max(0, Number(layer.config?.videoLoopEndSec || 0));
-            if (cfgEnd > 0.25) {
+            const cfgStart = Math.max(0, finiteNum(layer.config?.videoLoopStartSec, 0));
+            const cfgEnd = Math.max(0, finiteNum(layer.config?.videoLoopEndSec, 0));
+            if (cfgEnd > 0.25 && cfgEnd > cfgStart + 0.2) {
               layer.effectiveVideoEndSec = cfgEnd;
+              layer._userLoopEndActive = true;
               return;
             }
             const vDur = Number(mp4Meta.videoTrackDuration || 0);
@@ -1337,9 +1602,14 @@
 
         videoEl.addEventListener("loadedmetadata", () => {
           if (layer.videoState === "disposed" || layer.videoEl !== videoEl) return;
-          const cfgEnd = Math.max(0, Number(layer.config?.videoLoopEndSec || 0));
-          if (cfgEnd > 0.25) {
+          const cfgStart = Math.max(0, finiteNum(layer.config?.videoLoopStartSec, 0));
+          if (cfgStart > 0 && (!Number.isFinite(videoEl.duration) || cfgStart < videoEl.duration - 0.25)) {
+            try { videoEl.currentTime = cfgStart; } catch (_) {}
+          }
+          const cfgEnd = Math.max(0, finiteNum(layer.config?.videoLoopEndSec, 0));
+          if (cfgEnd > 0.25 && cfgEnd > cfgStart + 0.2) {
             layer.effectiveVideoEndSec = cfgEnd;
+            layer._userLoopEndActive = true;
             return;
           }
           const vDur = Number(layer._parsedVideoTrackDuration || rec?.videoTrackDuration || 0);
@@ -1375,7 +1645,16 @@
         layer.mediaEl = videoEl;
         layer.videoEl = videoEl;
         if (videoPlaybackManager) {
-          videoPlaybackManager.registerVideo(layer.compId, videoEl, layer.config);
+          videoPlaybackManager.registerVideo(layer.compId, videoEl, {
+            ...layer.config,
+            isEligibleForPlayback: Boolean(
+              layer.isIntersecting !== false &&
+              !layer.waitingAtEndForRotation &&
+              !doc.hidden &&
+              !globalSettings.pauseAllBackgroundVideos &&
+              !isReducedMotionPaused()
+            )
+          });
         }
         let lastDecodedVideoFrameCount = -1;
         let lastDecodedVideoFrameTime = 0;
@@ -1426,9 +1705,16 @@
           return null;
         };
 
+        const getSafeLoopStart = () => {
+          const loopStartSec = Math.max(0, finiteNum(layer.config?.videoLoopStartSec, 0));
+          return (loopStartSec > 0 && (!Number.isFinite(videoEl.duration) || loopStartSec < videoEl.duration - 0.25))
+            ? loopStartSec
+            : 0;
+        };
+
         const restartLoopingLayerVideo = () => {
-          if (layer.videoState === "disposed" || layer.videoEl !== videoEl) return;
-          if (layer.config?.videoPaused === true || globalSettings.pauseAllBackgroundVideos || doc.hidden || layer.isIntersecting === false) return;
+          if (layer.videoState === "disposed" || layer.videoEl !== videoEl || layer.videoUnloaded) return;
+          if (layer.config?.videoPaused === true || globalSettings.pauseAllBackgroundVideos || isReducedMotionPaused() || doc.hidden || layer.isIntersecting === false) return;
           const now = Date.now();
           if (layer._lastLoopRestartAt && now - layer._lastLoopRestartAt < 250) return;
           layer._lastLoopRestartAt = now;
@@ -1441,17 +1727,17 @@
 
           videoEl.loop = true;
           videoEl.setAttribute("loop", "");
-          const loopStartSec = Math.max(0, Number(layer.config?.videoLoopStartSec || 0));
+          const targetStart = getSafeLoopStart();
           try {
-            if (loopStartSec > 0 && (!Number.isFinite(videoEl.duration) || loopStartSec < videoEl.duration - 0.25)) {
-              videoEl.currentTime = loopStartSec;
+            if (targetStart > 0) {
+              videoEl.currentTime = targetStart;
             } else {
               videoEl.currentTime = 0;
             }
           } catch (_) {}
           const attemptResume = () => {
-            if (layer.videoState === "disposed" || layer.videoEl !== videoEl) return;
-            if (layer.config?.videoPaused === true || globalSettings.pauseAllBackgroundVideos || doc.hidden || layer.isIntersecting === false) return;
+            if (layer.videoState === "disposed" || layer.videoEl !== videoEl || layer.videoUnloaded) return;
+            if (layer.config?.videoPaused === true || globalSettings.pauseAllBackgroundVideos || isReducedMotionPaused() || doc.hidden || layer.isIntersecting === false) return;
             try {
               const p = videoEl.play();
               if (p && typeof p.catch === "function") {
@@ -1476,31 +1762,39 @@
             }, { once: true });
           }
           setTimeout(() => {
-            if (layer.videoState !== "disposed" && layer.videoEl === videoEl &&
-                layer.config?.videoPaused !== true && !globalSettings.pauseAllBackgroundVideos && !doc.hidden && layer.isIntersecting !== false) {
+            if (layer.videoState !== "disposed" && layer.videoEl === videoEl && !layer.videoUnloaded &&
+                layer.config?.videoPaused !== true && !globalSettings.pauseAllBackgroundVideos && !isReducedMotionPaused() && !doc.hidden && layer.isIntersecting !== false) {
               const stuckAtEnd = videoEl.ended || (Number.isFinite(videoEl.duration) && videoEl.duration > 0.25 && videoEl.currentTime >= videoEl.duration - 0.35);
               if (videoEl.paused || stuckAtEnd) {
                 if (stuckAtEnd) {
-                  try { videoEl.currentTime = 0; } catch (_) {}
+                  try { videoEl.currentTime = getSafeLoopStart(); } catch (_) {}
                 }
                 attemptResume();
               }
             }
           }, 80);
           setTimeout(() => {
-            if (layer.videoState !== "disposed" && layer.videoEl === videoEl &&
-                layer.config?.videoPaused !== true && !globalSettings.pauseAllBackgroundVideos && !doc.hidden && layer.isIntersecting !== false) {
+            if (layer.videoState !== "disposed" && layer.videoEl === videoEl && !layer.videoUnloaded &&
+                layer.config?.videoPaused !== true && !globalSettings.pauseAllBackgroundVideos && !isReducedMotionPaused() && !doc.hidden && layer.isIntersecting !== false) {
               const stillStuckAtEnd = videoEl.ended || (Number.isFinite(videoEl.duration) && videoEl.duration > 0.25 && videoEl.currentTime >= videoEl.duration - 0.25);
               if ((videoEl.paused || stillStuckAtEnd) && layer.objectUrl) {
                 // Hard decoder reset if the Firefox blob: decoder stalled at EOF and ignored currentTime = 0
                 try {
                   const wasMuted = videoEl.muted;
                   const prevVol = videoEl.volume;
+                  const resumeStart = getSafeLoopStart();
                   videoEl.src = layer.objectUrl;
                   videoEl.muted = wasMuted;
                   videoEl.volume = prevVol;
                   videoEl.loop = true;
                   try { videoEl.load(); } catch (_) {}
+                  if (resumeStart > 0) {
+                    videoEl.addEventListener("loadedmetadata", () => {
+                      if (layer.videoState !== "disposed" && layer.videoEl === videoEl && !layer.videoUnloaded) {
+                        try { videoEl.currentTime = resumeStart; } catch (_) {}
+                      }
+                    }, { once: true });
+                  }
                   attemptResume();
                 } catch (_) {}
               }
@@ -1509,7 +1803,7 @@
         };
 
         videoEl.addEventListener("timeupdate", () => {
-          if (layer.videoState === "disposed" || layer.videoEl !== videoEl) return;
+          if (layer.videoState === "disposed" || layer.videoEl !== videoEl || layer.videoUnloaded) return;
           const interval = Number(layer.config?.rotationIntervalSec || 0);
           const canWaitAndRotate = layer.config?.rotationWaitForVideoEnd === true && interval > 0 && Array.isArray(layer.config?.playlist) && layer.config.playlist.length > 1;
           if (canWaitAndRotate) return;
@@ -1517,10 +1811,19 @@
           const now = Date.now();
           const curTime = Number(videoEl.currentTime || 0);
           const dur = Number(videoEl.duration || 0);
-          const userConfiguredEndSec = Math.max(0, Number(layer.config?.videoLoopEndSec || 0));
-          const userConfiguredStartSec = Math.max(0, Number(layer.config?.videoLoopStartSec || 0));
+          const userConfiguredEndSec = Math.max(0, finiteNum(layer.config?.videoLoopEndSec, 0));
+          const userConfiguredStartSec = Math.max(0, finiteNum(layer.config?.videoLoopStartSec, 0));
           if (userConfiguredEndSec > 0.25 && userConfiguredEndSec > userConfiguredStartSec + 0.2) {
             layer.effectiveVideoEndSec = userConfiguredEndSec;
+            layer._userLoopEndActive = true;
+          } else if (layer._userLoopEndActive) {
+            layer._userLoopEndActive = false;
+            layer.effectiveVideoEndSec = null;
+          }
+
+          if (userConfiguredStartSec > 0.15 && curTime < userConfiguredStartSec - 0.15 && (!Number.isFinite(dur) || userConfiguredStartSec < dur - 0.25)) {
+            try { videoEl.currentTime = userConfiguredStartSec; } catch (_) {}
+            return;
           }
 
           // 1. Detect audio/video track duration mismatch or frozen trailing hold frame
@@ -1545,8 +1848,8 @@
             }
 
             // Also sample 8x8 visual pixel hash to catch videos where the encoder baked a static hold frame
-            // for the remaining 18s of audio (where totalVideoFrames still increments or stays fixed)
-            if (Number.isFinite(dur) && dur > 2.5 && dur - curTime > 1.0) {
+            // for the remaining 18s of audio (stopped after 1 clean full loop to avoid ongoing readbacks)
+            if (!layer.hasCompletedCleanLoop && Number.isFinite(dur) && dur > 2.5 && dur - curTime > 1.0) {
               const pixHash = computeVisualFrameHash();
               if (pixHash !== null) {
                 if (pixHash !== lastVisualPixelHash || curTime < lastVisualPixelTime) {
@@ -1576,11 +1879,12 @@
           // 3. Standard container duration EOF guard
           if (Number.isFinite(dur) && dur > 0.25) {
             if (curTime >= dur - 0.15) {
+              layer.hasCompletedCleanLoop = true;
               if (videoEl.ended || videoEl.paused) {
                 restartLoopingLayerVideo();
               } else {
                 setTimeout(() => {
-                  if (layer.videoState === "disposed" || layer.videoEl !== videoEl) return;
+                  if (layer.videoState === "disposed" || layer.videoEl !== videoEl || layer.videoUnloaded) return;
                   if (!canWaitAndRotate && (videoEl.ended || videoEl.paused || videoEl.currentTime >= videoEl.duration - 0.06)) {
                     restartLoopingLayerVideo();
                   }
@@ -1590,7 +1894,8 @@
           }
         });
         videoEl.addEventListener("ended", () => {
-          if (layer.videoState === "disposed" || layer.videoEl !== videoEl) return;
+          if (layer.videoState === "disposed" || layer.videoEl !== videoEl || layer.videoUnloaded) return;
+          layer.hasCompletedCleanLoop = true;
           const interval = Number(layer.config?.rotationIntervalSec || 0);
           const canWaitAndRotate = layer.config?.rotationWaitForVideoEnd === true && interval > 0 && Array.isArray(layer.config?.playlist) && layer.config.playlist.length > 1;
           if (canWaitAndRotate && layer.rotationPendingUntilVideoEnds) {
@@ -1613,10 +1918,11 @@
         divEl.className = "chameleon-bg-media";
         divEl.setAttribute("data-chameleon-owned", "true");
 
-        if (rec.mediaType === "preset" && rec.gradient) {
-          divEl.style.backgroundImage = rec.gradient;
-          layer.activeGradientStr = rec.gradient;
-          layer.cachedMediaRgb = extractGradientAverageRgb(rec.gradient);
+        if (rec.mediaType === "preset" && isSafeCssGradient(rec.gradient)) {
+          const safeGrad = rec.gradient.trim();
+          divEl.style.backgroundImage = safeGrad;
+          layer.activeGradientStr = safeGrad;
+          layer.cachedMediaRgb = extractGradientAverageRgb(safeGrad);
         } else if (blob) {
           const objUrl = acquireObjectUrlForOwner(blob, layer.ownerKey);
           layer.objectUrl = objUrl;
@@ -1741,21 +2047,29 @@
 
     function startAdaptiveContrastStream(layer) {
       if (!layer || layer.videoState === "disposed") return;
+      if (layer.mediaType !== "video" || !layer.videoEl) {
+        stopAdaptiveContrastStream(layer);
+        refreshAdaptiveForegroundContrast(layer);
+        return;
+      }
       refreshAdaptiveForegroundContrast(layer);
       if (layer.adaptiveContrastTimer) {
         clearInterval(layer.adaptiveContrastTimer);
         layer.adaptiveContrastTimer = null;
       }
-      if (layer.mediaType === "video" && layer.videoEl) {
-        layer.adaptiveContrastTimer = setInterval(() => {
-          if (layer.videoState === "disposed" || String(layer.config?.textContrastMode || "none") !== "dynamic-invert") {
-            stopAdaptiveContrastStream(layer);
-            return;
-          }
-          if (doc.hidden || layer.isIntersecting === false || !layer.videoEl || layer.videoEl.paused) return;
-          refreshAdaptiveForegroundContrast(layer);
-        }, 450);
-      }
+      layer.adaptiveContrastTimer = setInterval(() => {
+        if (
+          layer.videoState === "disposed" ||
+          String(layer.config?.textContrastMode || "none") !== "dynamic-invert" ||
+          layer.mediaType !== "video" ||
+          !layer.videoEl
+        ) {
+          stopAdaptiveContrastStream(layer);
+          return;
+        }
+        if (doc.hidden || layer.isIntersecting === false || layer.videoEl.paused) return;
+        refreshAdaptiveForegroundContrast(layer);
+      }, 450);
     }
 
     function stopAdaptiveContrastStream(layer) {
@@ -1815,6 +2129,8 @@
         if (!seen.has(el)) { seen.add(el); candidates.push(el); }
       }
       const limit = Math.min(candidates.length, 1200);
+
+      // Pass 1 (Read-only): evaluate computed styles without mutating DOM attributes
       for (let i = 0; i < limit; i++) {
         const el = candidates[i];
         if (!el || el.nodeType !== 1) continue;
@@ -1832,9 +2148,14 @@
 
         if (isElementOpaqueSurface(el, ownerWin, layer)) {
           nextOpaque.add(el);
-          if (el.getAttribute("data-chameleon-opaque-surface") !== "true") {
-            el.setAttribute("data-chameleon-opaque-surface", "true");
-          }
+        }
+      }
+
+      // Pass 2 (Write-only): apply/remove attributes cleanly while preserving "hover"
+      for (const el of nextOpaque) {
+        const existingAttr = el.getAttribute("data-chameleon-opaque-surface");
+        if (existingAttr !== "true" && existingAttr !== "hover") {
+          el.setAttribute("data-chameleon-opaque-surface", "true");
         }
       }
 
@@ -1866,11 +2187,27 @@
               return true;
             });
             if (!hasRelevantMutation) return;
-            if (layer.opaqueSurfaceScanTimer) clearTimeout(layer.opaqueSurfaceScanTimer);
-            layer.opaqueSurfaceScanTimer = setTimeout(() => {
-              layer.opaqueSurfaceScanTimer = null;
+            const now = Date.now();
+            if (!layer.opaqueSurfaceFirstPendingAt) {
+              layer.opaqueSurfaceFirstPendingAt = now;
+            }
+            const elapsed = now - layer.opaqueSurfaceFirstPendingAt;
+            if (elapsed >= 900) {
+              if (layer.opaqueSurfaceScanTimer) {
+                clearTimeout(layer.opaqueSurfaceScanTimer);
+                layer.opaqueSurfaceScanTimer = null;
+              }
+              layer.opaqueSurfaceFirstPendingAt = 0;
               scanOpaqueSurfaces(layer);
-            }, 250);
+            } else {
+              const delay = Math.min(250, 900 - elapsed);
+              if (layer.opaqueSurfaceScanTimer) clearTimeout(layer.opaqueSurfaceScanTimer);
+              layer.opaqueSurfaceScanTimer = setTimeout(() => {
+                layer.opaqueSurfaceScanTimer = null;
+                layer.opaqueSurfaceFirstPendingAt = 0;
+                scanOpaqueSurfaces(layer);
+              }, delay);
+            }
           });
           layer.opaqueSurfaceObserver.observe(layer.targetEl, {
             childList: true,
@@ -1926,6 +2263,7 @@
         clearTimeout(layer.opaqueSurfaceScanTimer);
         layer.opaqueSurfaceScanTimer = null;
       }
+      layer.opaqueSurfaceFirstPendingAt = 0;
       if (layer.opaqueSurfaceObserver) {
         try { layer.opaqueSurfaceObserver.disconnect(); } catch (_) {}
         layer.opaqueSurfaceObserver = null;
@@ -1954,16 +2292,19 @@
       if (!layer || !layer.config || layer.videoState === "disposed") return;
       const cfg = layer.config;
 
-      const opacity = Math.min(100, Math.max(0, Number(cfg.opacity ?? 85))) / 100;
-      const brightness = Number(cfg.brightness ?? 100);
-      const contrast = Number(cfg.contrast ?? 100);
-      const saturation = Number(cfg.saturation ?? 100);
-      const blur = Math.max(0, Number(cfg.blur ?? 0));
-      const tintOpacity = Math.min(95, Math.max(0, Number(cfg.tintOpacity ?? 20))) / 100;
+      const opacity = Math.min(100, Math.max(0, finiteNum(cfg.opacity, 85))) / 100;
+      const brightness = Math.min(300, Math.max(0, finiteNum(cfg.brightness, 100)));
+      const contrast = Math.min(300, Math.max(0, finiteNum(cfg.contrast, 100)));
+      const saturation = Math.min(300, Math.max(0, finiteNum(cfg.saturation, 100)));
+      const blur = Math.min(48, Math.max(0, finiteNum(cfg.blur, 0)));
+      const tintOpacity = Math.min(95, Math.max(0, finiteNum(cfg.tintOpacity, 20))) / 100;
       const tintColor = cfg.tintColor || "#0f172a";
-      const fitMode = cfg.fitMode || "cover";
+      const fitMode = ALLOWED_FIT_MODES.has(cfg.fitMode) ? cfg.fitMode : "cover";
       const framing = globalScope.ChameleonStorageService?.normalizeMediaFraming(cfg) || { zoom: 100, x: 50, y: 50 };
       const framingPosition = `${framing.x}% ${framing.y}%`;
+      const cssBgSize = fitMode === "repeat"
+        ? "280px auto"
+        : (fitMode === "fill" ? "100% 100%" : (fitMode === "none" ? "auto" : (fitMode === "scale-down" ? "contain" : fitMode)));
 
       const filterParts = [];
       if (brightness !== 100) filterParts.push(`brightness(${brightness}%)`);
@@ -1973,7 +2314,7 @@
       const filterString = filterParts.length > 0 ? filterParts.join(" ") : "none";
 
       if (layer.mode === "mode-c") {
-        setRecordedInlineStyle(layer.targetEl, "background-size", fitMode === "repeat" ? "280px auto" : framing.zoom === 100 ? fitMode : `${framing.zoom}% auto`, "important", layer.compId);
+        setRecordedInlineStyle(layer.targetEl, "background-size", fitMode === "repeat" ? "280px auto" : (framing.zoom === 100 ? cssBgSize : `${framing.zoom}% auto`), "important", layer.compId);
         setRecordedInlineStyle(layer.targetEl, "background-repeat", fitMode === "repeat" ? "repeat" : "no-repeat", "important", layer.compId);
         setRecordedInlineStyle(layer.targetEl, "background-position", framingPosition, "important", layer.compId);
         return;
@@ -1988,13 +2329,13 @@
         if (layer.mediaEl.tagName === "VIDEO") {
           layer.mediaEl.style.setProperty("object-fit", fitMode === "repeat" ? "cover" : fitMode, "important");
           layer.mediaEl.style.setProperty("object-position", framingPosition, "important");
-          layer.mediaEl.volume = Math.max(0, Math.min(1, Number(cfg.videoVolume ?? 35) / 100));
+          layer.mediaEl.volume = Math.max(0, Math.min(1, finiteNum(cfg.videoVolume, 35) / 100));
         } else {
           if (fitMode === "repeat") {
             layer.mediaEl.style.setProperty("background-size", "300px auto", "important");
             layer.mediaEl.style.setProperty("background-repeat", "repeat", "important");
           } else {
-            layer.mediaEl.style.setProperty("background-size", fitMode, "important");
+            layer.mediaEl.style.setProperty("background-size", cssBgSize, "important");
             layer.mediaEl.style.setProperty("background-repeat", "no-repeat", "important");
             layer.mediaEl.style.setProperty("background-position", framingPosition, "important");
           }
@@ -2003,7 +2344,7 @@
 
       if (layer.tintEl) {
         layer.tintEl.style.setProperty("background-color", hexToRgba(tintColor, tintOpacity), "important");
-        const backdropBlurPx = Math.max(0, Math.min(24, Number(cfg.backdropBlurPx ?? 0)));
+        const backdropBlurPx = Math.max(0, Math.min(24, finiteNum(cfg.backdropBlurPx, 0)));
         if (backdropBlurPx > 0) {
           layer.tintEl.style.setProperty("backdrop-filter", `blur(${backdropBlurPx}px)`, "important");
         } else {
@@ -2032,9 +2373,9 @@
             attachOpaqueSurfaceProtection(layer);
             setRecordedInlineStyle(layer.targetEl, "text-shadow", "0 1px 3px rgba(255, 255, 255, 0.95), 0 0 10px rgba(255, 255, 255, 0.72)", "important", layer.compId);
           } else if (textContrastMode === "force-light") {
+            restoreElementInlineStyleProperty(layer.targetEl, "color", layer.compId);
             layer.targetEl.setAttribute("data-chameleon-text-contrast", "force-light");
             attachOpaqueSurfaceProtection(layer);
-            setRecordedInlineStyle(layer.targetEl, "color", "#f8fafc", "important", layer.compId);
             setRecordedInlineStyle(layer.targetEl, "text-shadow", "0 1px 3px rgba(2, 6, 23, 0.92), 0 0 10px rgba(2, 6, 23, 0.62)", "important", layer.compId);
           } else {
             detachOpaqueSurfaceProtection(layer);
@@ -2090,6 +2431,10 @@
           try { layer.targetEl.removeEventListener("scroll", layer.scrollSyncHandler); } catch (_) {}
           layer.scrollSyncHandler = null;
         }
+        if (layer.winResizeHandler && layer.ownerWin && typeof layer.ownerWin.removeEventListener === "function") {
+          try { layer.ownerWin.removeEventListener("resize", layer.winResizeHandler); } catch (_) {}
+          layer.winResizeHandler = null;
+        }
         layer.targetEl.removeAttribute("data-chameleon-text-contrast");
         layer.targetEl.removeAttribute("data-chameleon-fg-polarity");
         restoreElementInlineStyles(layer.targetEl, compId);
@@ -2110,13 +2455,19 @@
       }
 
       activeLayers.delete(compId);
+      removeUnusedFrameStylesheet(layer.ownerDoc);
       ensureUnifiedScheduler();
     }
 
     function teardownAllLayers() {
+      applyRunToken += 1;
       for (const compId of Array.from(activeLayers.keys())) {
         removeLayer(compId);
       }
+      for (const frameDoc of Array.from(injectedFrameStyleDocs)) {
+        try { frameDoc.getElementById("chameleon-frame-layer-styles")?.remove(); } catch (_) {}
+      }
+      injectedFrameStyleDocs.clear();
       revokeAllObjectUrls();
 
       for (const el of Array.from(originalStylesMap.keys())) {
