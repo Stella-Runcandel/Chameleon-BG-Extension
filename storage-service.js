@@ -100,15 +100,129 @@
   ]);
 
   const FORBIDDEN_SVG_ATTRS = new Set([
-    "href",
-    "xlink:href",
     "src",
     "data",
     "action",
     "formaction",
     "dynsrc",
-    "lowsrc"
+    "lowsrc",
+    "base"
   ]);
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const SAFE_SVG_FRAGMENT_REF_RE = /^#[A-Za-z_][\w:.-]*$/;
+  const SAFE_SVG_ANIMATE_ATTRS = new Set([
+    "opacity",
+    "fill",
+    "fill-opacity",
+    "stroke",
+    "stroke-opacity",
+    "stroke-width",
+    "stroke-dashoffset",
+    "stroke-dasharray",
+    "transform",
+    "cx",
+    "cy",
+    "r",
+    "rx",
+    "ry",
+    "x",
+    "y",
+    "x1",
+    "y1",
+    "x2",
+    "y2",
+    "width",
+    "height",
+    "d",
+    "points",
+    "offset",
+    "stop-color",
+    "stop-opacity",
+    "viewBox",
+    "stdDeviation",
+    "baseFrequency"
+  ]);
+  const SAFE_TEXT_CONTRAST_MODES = new Set([
+    "none",
+    "auto-shadow",
+    "light-halo",
+    "force-light",
+    "dynamic-invert"
+  ]);
+  const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+  function isPlainObjectOrNullProto(val) {
+    if (!val || typeof val !== "object" || Array.isArray(val)) return false;
+    const proto = Object.getPrototypeOf(val);
+    return proto === Object.prototype || proto === null;
+  }
+
+  function hasDangerousKeys(obj, seen = new WeakSet()) {
+    if (!obj || typeof obj !== "object") return false;
+    if (seen.has(obj)) return false;
+    seen.add(obj);
+    if (Array.isArray(obj)) {
+      for (let i = 0; i < obj.length; i++) {
+        if (hasDangerousKeys(obj[i], seen)) return true;
+      }
+      return false;
+    }
+    if (!isPlainObjectOrNullProto(obj)) return false;
+    for (const key of Object.getOwnPropertyNames(obj)) {
+      if (DANGEROUS_KEYS.has(key)) return true;
+      if (hasDangerousKeys(obj[key], seen)) return true;
+    }
+    return false;
+  }
+
+  function stripDangerousKeys(obj, seen = new WeakMap()) {
+    if (!obj || typeof obj !== "object") return obj;
+    if (seen.has(obj)) return seen.get(obj);
+    if (Array.isArray(obj)) {
+      const arr = [];
+      seen.set(obj, arr);
+      for (let i = 0; i < obj.length; i++) {
+        arr.push(stripDangerousKeys(obj[i], seen));
+      }
+      return arr;
+    }
+    if (!isPlainObjectOrNullProto(obj)) {
+      return obj;
+    }
+    const out = {};
+    seen.set(obj, out);
+    for (const key of Object.keys(obj)) {
+      if (DANGEROUS_KEYS.has(key)) continue;
+      Object.defineProperty(out, key, {
+        value: stripDangerousKeys(obj[key], seen),
+        enumerable: true,
+        writable: true,
+        configurable: true
+      });
+    }
+    return out;
+  }
+
+  function copySafeMapToNullProto(source) {
+    const out = Object.create(null);
+    if (!source || typeof source !== "object" || Array.isArray(source)) return out;
+    for (const [k, v] of Object.entries(source)) {
+      if (DANGEROUS_KEYS.has(k)) continue;
+      out[k] = v;
+    }
+    return out;
+  }
+
+  function clampFinite(value, fallback, min, max) {
+    if (value === null || value === undefined || value === "") return fallback;
+    const num = Number(value);
+    if (!Number.isFinite(num)) return fallback;
+    let clamped = num;
+    if (min !== undefined) clamped = Math.max(min, clamped);
+    if (max !== undefined) clamped = Math.min(max, clamped);
+    return clamped;
+  }
 
   const BUILTIN_PRESETS = [
     {
@@ -225,27 +339,183 @@
     }
   }
 
+  function decodeCssEscapes(input) {
+    return String(input)
+      .replace(/\\(\r\n|[\r\n\f])/g, "")
+      .replace(/\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/g, (_, hex) => {
+        const cp = parseInt(hex, 16);
+        if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+          return "";
+        }
+        return String.fromCodePoint(cp);
+      })
+      .replace(/\\([\s\S])/g, "$1")
+      .replace(/\\/g, "");
+  }
+
+  function findClosingParenIndex(input, startIdx) {
+    let j = startIdx;
+    let depth = 1;
+    let quote = null;
+    while (j < input.length && depth > 0) {
+      const ch = input[j];
+      if (quote) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === "(") {
+        depth++;
+      } else if (ch === ")") {
+        depth--;
+      }
+      j++;
+    }
+    return { endIndex: j, closed: depth === 0 };
+  }
+
+  function stripBalancedCssCalls(input, fnNamesRegex) {
+    let out = "";
+    let i = 0;
+    while (i < input.length) {
+      fnNamesRegex.lastIndex = i;
+      const match = fnNamesRegex.exec(input);
+      if (!match) {
+        out += input.slice(i);
+        break;
+      }
+      const matchedText = match[0].toLowerCase();
+      const prevCh = match.index > 0 ? input[match.index - 1] : "";
+      if (!matchedText.startsWith("expression") && /[a-zA-Z0-9_-]/.test(prevCh)) {
+        out += input.slice(i, match.index + match[0].length);
+        i = match.index + match[0].length;
+        continue;
+      }
+      out += input.slice(i, match.index);
+      const { endIndex } = findClosingParenIndex(input, match.index + match[0].length);
+      i = endIndex;
+    }
+    return out;
+  }
+
+  function sanitizeCssUrlCalls(input) {
+    const urlRe = /\burl\s*\(/gi;
+    let out = "";
+    let i = 0;
+    while (i < input.length) {
+      urlRe.lastIndex = i;
+      const match = urlRe.exec(input);
+      if (!match) {
+        out += input.slice(i);
+        break;
+      }
+      const prevCh = match.index > 0 ? input[match.index - 1] : "";
+      if (/[a-zA-Z0-9_-]/.test(prevCh)) {
+        out += input.slice(i, match.index + match[0].length);
+        i = match.index + match[0].length;
+        continue;
+      }
+      out += input.slice(i, match.index);
+      const { endIndex, closed } = findClosingParenIndex(input, match.index + match[0].length);
+      if (!closed) {
+        out += "none";
+        i = endIndex;
+        continue;
+      }
+      const innerRaw = input.slice(match.index + match[0].length, endIndex - 1).trim();
+      let innerUnquoted = innerRaw;
+      if (
+        (innerRaw.startsWith('"') && innerRaw.endsWith('"') && innerRaw.length >= 2) ||
+        (innerRaw.startsWith("'") && innerRaw.endsWith("'") && innerRaw.length >= 2)
+      ) {
+        innerUnquoted = innerRaw.slice(1, -1).trim();
+      }
+      if (SAFE_SVG_FRAGMENT_REF_RE.test(innerUnquoted)) {
+        out += input.slice(match.index, endIndex);
+      } else {
+        out += "none";
+      }
+      i = endIndex;
+    }
+    return out;
+  }
+
+  function hasUnsafeCssUrl(value) {
+    const decoded = decodeCssEscapes(value || "");
+    if (/(?:javascript|vbscript|data|blob|file|moz-extension|chrome-extension|https?):/i.test(decoded)) {
+      return true;
+    }
+    const urlRe = /\burl\s*\(/gi;
+    let match;
+    while ((match = urlRe.exec(decoded)) !== null) {
+      const { endIndex, closed } = findClosingParenIndex(decoded, match.index + match[0].length);
+      if (!closed) return true;
+      const innerRaw = decoded.slice(match.index + match[0].length, endIndex - 1).trim();
+      let innerUnquoted = innerRaw;
+      if (
+        (innerRaw.startsWith('"') && innerRaw.endsWith('"') && innerRaw.length >= 2) ||
+        (innerRaw.startsWith("'") && innerRaw.endsWith("'") && innerRaw.length >= 2)
+      ) {
+        innerUnquoted = innerRaw.slice(1, -1).trim();
+      }
+      if (!SAFE_SVG_FRAGMENT_REF_RE.test(innerUnquoted)) return true;
+    }
+    return false;
+  }
+
   function sanitizeCssStyleText(cssText) {
     if (!cssText) return "";
-    // Strip @import, expression(), -moz-binding, behavior, and any url(...) that is not an internal #id fragment
-    return String(cssText)
-      .replace(/@import\b[^;{}]*;?/gi, "")
-      .replace(/expression\s*\([^)]*\)/gi, "")
-      .replace(/-moz-binding\s*:[^;{}]*/gi, "")
-      .replace(/behavior\s*:[^;{}]*/gi, "")
-      .replace(/url\s*\(\s*(['"]?)\s*(?!#)[^)]*\1\s*\)/gi, "none");
+    let current = String(cssText);
+    for (let iter = 0; iter < 6; iter++) {
+      const prev = current;
+      current = current.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "");
+      current = decodeCssEscapes(current);
+      current = current
+        .replace(/@import\b[^;{}]*;?/gi, "")
+        .replace(/-moz-binding\s*:[^;{}]*/gi, "")
+        .replace(/behavior\s*:[^;{}]*/gi, "");
+      current = stripBalancedCssCalls(
+        current,
+        /(?:-webkit-image-set|image-set|-webkit-cross-fade|cross-fade|expression|src)\s*\(/gi
+      );
+      current = sanitizeCssUrlCalls(current);
+      if (current === prev) break;
+    }
+    return current;
+  }
+
+  function isPresentationSvgAttr(localName) {
+    return (
+      localName === "fill" ||
+      localName === "stroke" ||
+      localName === "filter" ||
+      localName === "clip-path" ||
+      localName === "mask" ||
+      localName.startsWith("marker-")
+    );
+  }
+
+  function removeAttrSafe(el, attr) {
+    if (typeof el.removeAttributeNode === "function") {
+      try {
+        el.removeAttributeNode(attr);
+        return;
+      } catch (_) {}
+    }
+    el.removeAttribute(attr.name);
   }
 
   /**
    * Deeply sanitize untrusted SVG content:
    * - Rejects DOCTYPE and ENTITY declarations (prevents XML entity expansion / external DTD fetch).
-   * - Removes script, foreignObject, use, image, feImage, iframe, object, embed, animate*, set, a.
-   * - Removes all `on*` event handlers and external/data resource attributes (`href`, `xlink:href`, `src`).
-   * - Sanitizes `<style>` and inline `style` attributes against external `url()` and `@import`.
+   * - Sanitizes strictly on the parsed XML DOM (zero brittle pre-parse tag/attribute regexes).
+   * - Enforces SVG namespace, strips comments/PIs, allows only safe static SVG tags plus
+   *   internal-only `<use>` (`#id` href) and safe visual `<animate>`/`<animateTransform>`.
+   * - Checks `attr.localName.toLowerCase()` to block custom XML prefix bypasses (e.g. `x:href`).
+   * - Enforces `#id`-only `url(...)` allowlist on `<style>`, `style`, and presentation attributes.
    */
   async function sanitizeSvgBlob(blob) {
     const rawText = await blob.text();
-    if (!rawText || !/<svg[\s>]/i.test(rawText)) {
+    if (!rawText || !/<(?:[a-z0-9_-]+:)?svg[\s>]/i.test(rawText)) {
       throw new Error("Invalid or corrupt SVG file: missing <svg> root element.");
     }
     if (/<!DOCTYPE|<!ENTITY/i.test(rawText)) {
@@ -255,55 +525,153 @@
       throw new Error("SVG import is unavailable because the XML parser is unavailable in this browser context.");
     }
 
-    // Remove known active constructs before parsing, then enforce the positive allowlist.
-    let cleaned = rawText
-      .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
-      .replace(/<foreignObject[\s\S]*?>[\s\S]*?<\/foreignObject>/gi, "")
-      .replace(/<(?:use|image|feImage|iframe|object|embed|animate|animateMotion|animateTransform|set|mpath|handler|listener)\b[^>]*\/?>/gi, "")
-      .replace(/\son[a-z0-9_-]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-      .replace(/\s(?:href|xlink:href|src|data|action|formaction)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(rawText, "image/svg+xml");
+    const parserError = doc.querySelector("parsererror");
+    const root = doc.documentElement;
+    if (
+      parserError ||
+      !root ||
+      (root.localName || root.tagName || "").toLowerCase() !== "svg" ||
+      root.namespaceURI !== SVG_NS
+    ) {
+      throw new Error("Malformed SVG XML structure.");
+    }
 
-    if (typeof DOMParser !== "undefined") {
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(cleaned, "image/svg+xml");
-      const parserError = doc.querySelector("parsererror");
-      if (parserError || !doc.documentElement || doc.documentElement.tagName.toLowerCase() !== "svg") {
-        throw new Error("Malformed SVG XML structure.");
+    for (const topNode of Array.from(doc.childNodes || [])) {
+      if (topNode !== root && (topNode.nodeType === 7 || topNode.nodeType === 8)) {
+        if (typeof topNode.remove === "function") topNode.remove();
+        else if (topNode.parentNode) topNode.parentNode.removeChild(topNode);
+      }
+    }
+
+    const sanitizeElementTree = (el) => {
+      if (!el || el.nodeType !== 1) return;
+      if (el.namespaceURI !== SVG_NS) {
+        el.remove();
+        return;
       }
 
-      const allElements = [doc.documentElement, ...Array.from(doc.documentElement.querySelectorAll("*"))];
-      for (const el of allElements) {
-        const localName = (el.localName || el.tagName || "").toLowerCase();
-        if (!ALLOWED_SVG_TAGS.has(localName)) {
+      const localName = (el.localName || el.tagName || "").toLowerCase();
+      if (localName === "use") {
+        const hrefAttrs = Array.from(el.attributes || []).filter(
+          (a) => (a.localName || a.name || "").toLowerCase() === "href"
+        );
+        const allSafe =
+          hrefAttrs.length > 0 &&
+          hrefAttrs.every((a) => SAFE_SVG_FRAGMENT_REF_RE.test((a.value || "").trim()));
+        if (!allSafe) {
           el.remove();
+          return;
+        }
+        const preferred =
+          hrefAttrs.find((a) => (a.name || "").toLowerCase() === "href") || hrefAttrs[0];
+        const normalizedHref = (preferred.value || "").trim();
+        for (const a of hrefAttrs) {
+          removeAttrSafe(el, a);
+        }
+        el.setAttribute("href", normalizedHref);
+      } else if (localName === "animate" || localName === "animatetransform") {
+        const animAttrName = (el.getAttribute("attributeName") || "").trim();
+        if (!SAFE_SVG_ANIMATE_ATTRS.has(animAttrName)) {
+          el.remove();
+          return;
+        }
+        const valueCheckAttrs = Array.from(el.attributes || []).filter((a) => {
+          const ln = (a.localName || a.name || "").toLowerCase();
+          return ln === "from" || ln === "to" || ln === "values" || ln === "by";
+        });
+        const hasUnsafeAnimVal = valueCheckAttrs.some((a) => {
+          const rawVal = String(a.value || "");
+          const decodedCollapsed = decodeCssEscapes(rawVal).replace(/\s+/g, "");
+          return (
+            /(?:url\s*\(|javascript\s*:|data\s*:|https?\s*:|\/\/)/i.test(rawVal) ||
+            /(?:url\(|javascript:|data:|https?:|\/\/)/i.test(decodedCollapsed)
+          );
+        });
+        if (hasUnsafeAnimVal) {
+          el.remove();
+          return;
+        }
+      } else if (!ALLOWED_SVG_TAGS.has(localName)) {
+        el.remove();
+        return;
+      }
+
+      if (localName === "style") {
+        el.textContent = sanitizeCssStyleText(el.textContent);
+      }
+
+      for (const attr of Array.from(el.attributes || [])) {
+        const fullName = (attr.name || "").toLowerCase();
+        const attrLocal = (attr.localName || attr.name || "").toLowerCase();
+        const attrVal = (attr.value || "").trim();
+
+        if (fullName === "xmlns" || fullName.startsWith("xmlns:")) {
           continue;
         }
-
-        if (localName === "style") {
-          el.textContent = sanitizeCssStyleText(el.textContent);
+        if (
+          attrLocal.startsWith("on") ||
+          fullName.startsWith("on") ||
+          fullName === "xml:base" ||
+          attrLocal === "base" ||
+          FORBIDDEN_SVG_ATTRS.has(attrLocal)
+        ) {
+          removeAttrSafe(el, attr);
+          continue;
         }
-
-        for (const attr of Array.from(el.attributes || [])) {
-          const attrName = attr.name.toLowerCase();
-          const attrVal = (attr.value || "").trim();
-          if (attrName.startsWith("on") || FORBIDDEN_SVG_ATTRS.has(attrName) || /^(?:javascript|data):/i.test(attrVal)) {
-            el.removeAttribute(attr.name);
-          } else if (attrName === "style") {
-            const safeStyle = sanitizeCssStyleText(attrVal);
-            if (safeStyle.trim()) {
-              el.setAttribute("style", safeStyle);
-            } else {
-              el.removeAttribute("style");
-            }
-          } else if (/url\s*\(\s*['"]?\s*(?:https?:|data:|javascript:|\/\/)/i.test(attrVal)) {
-            el.removeAttribute(attr.name);
+        if (attrLocal === "href") {
+          if (localName === "use" && fullName === "href" && SAFE_SVG_FRAGMENT_REF_RE.test(attrVal)) {
+            continue;
+          }
+          removeAttrSafe(el, attr);
+          continue;
+        }
+        if (attrLocal === "style") {
+          const safeStyle = sanitizeCssStyleText(attrVal);
+          if (safeStyle.trim()) {
+            el.setAttribute("style", safeStyle);
+          } else {
+            removeAttrSafe(el, attr);
+          }
+          continue;
+        }
+        const normalizedNoWs = decodeCssEscapes(attrVal).replace(/[\s\u0000-\u001f]+/g, "");
+        if (/^(?:javascript|vbscript|data):/i.test(normalizedNoWs)) {
+          removeAttrSafe(el, attr);
+          continue;
+        }
+        if (isPresentationSvgAttr(attrLocal)) {
+          const sanitizedPres = sanitizeCssStyleText(attrVal);
+          if (!sanitizedPres.trim() || hasUnsafeCssUrl(sanitizedPres)) {
+            removeAttrSafe(el, attr);
+          } else if (sanitizedPres !== attrVal) {
+            el.setAttribute(attr.name, sanitizedPres);
+          }
+          continue;
+        }
+        if (/url\s*\(/i.test(decodeCssEscapes(attrVal))) {
+          const sanitizedAny = sanitizeCssStyleText(attrVal);
+          if (hasUnsafeCssUrl(sanitizedAny)) {
+            removeAttrSafe(el, attr);
+          } else if (sanitizedAny !== attrVal) {
+            el.setAttribute(attr.name, sanitizedAny);
           }
         }
       }
 
-      cleaned = new XMLSerializer().serializeToString(doc.documentElement);
-    }
+      for (const child of Array.from(el.childNodes || [])) {
+        if (child.nodeType === 7 || child.nodeType === 8) {
+          if (typeof child.remove === "function") child.remove();
+          else if (child.parentNode) child.parentNode.removeChild(child);
+        } else if (child.nodeType === 1) {
+          sanitizeElementTree(child);
+        }
+      }
+    };
 
+    sanitizeElementTree(root);
+    const cleaned = new XMLSerializer().serializeToString(root);
     return new Blob([cleaned], { type: "image/svg+xml" });
   }
 
@@ -406,9 +774,13 @@
         } else {
           // Scan top-level boxes via slices to find `moov` without loading a huge `mdat` into memory
           let offset = 0;
+          let topBoxIter = 0;
+          const MAX_TOP_BOX_ITER = 2048;
           const totalSize = blobOrBuffer.size;
-          while (offset + 8 <= totalSize) {
+          while (offset + 8 <= totalSize && topBoxIter < MAX_TOP_BOX_ITER) {
+            topBoxIter++;
             const hdrBuf = await blobOrBuffer.slice(offset, Math.min(totalSize, offset + 16)).arrayBuffer();
+            if (hdrBuf.byteLength < 8) break;
             const hdrView = new DataView(hdrBuf);
             let boxSize = hdrView.getUint32(0);
             const type = String.fromCharCode(hdrView.getUint8(4), hdrView.getUint8(5), hdrView.getUint8(6), hdrView.getUint8(7));
@@ -419,7 +791,7 @@
             } else if (boxSize === 0) {
               boxSize = totalSize - offset;
             }
-            if (boxSize < hdrLen) break;
+            if (!Number.isFinite(boxSize) || boxSize < hdrLen || offset + boxSize > totalSize) break;
             if (type === "moov" && boxSize <= 16 * 1024 * 1024) {
               buf = await blobOrBuffer.slice(offset, offset + boxSize).arrayBuffer();
               break;
@@ -443,8 +815,10 @@
       let movieTimescale = 0;
       let movieDuration = 0;
       const tracks = [];
+      const MAX_CONTAINER_DEPTH = 16;
 
-      const parseContainer = (start, end, currentTrack) => {
+      const parseContainer = (start, end, currentTrack, depth = 0) => {
+        if (depth > MAX_CONTAINER_DEPTH) return;
         let cursor = start;
         while (cursor + 8 <= end && cursor + 8 <= buf.byteLength) {
           let boxSize = view.getUint32(cursor);
@@ -457,21 +831,23 @@
           } else if (boxSize === 0) {
             boxSize = end - cursor;
           }
-          if (boxSize < headerSize || cursor + boxSize > buf.byteLength) break;
+          if (!Number.isFinite(boxSize) || boxSize < headerSize || cursor + boxSize > end || cursor + boxSize > buf.byteLength) break;
 
           const contentStart = cursor + headerSize;
           const contentEnd = cursor + boxSize;
 
           if (boxType === "moov") {
-            parseContainer(contentStart, contentEnd, null);
+            parseContainer(contentStart, contentEnd, null, depth + 1);
           } else if (boxType === "mvhd" && contentStart + 20 <= contentEnd) {
             const version = view.getUint8(contentStart);
             if (version === 1 && contentStart + 32 <= contentEnd) {
               movieTimescale = view.getUint32(contentStart + 20);
-              movieDuration = Number(view.getBigUint64(contentStart + 24));
-            } else {
+              const rawDur64 = view.getBigUint64(contentStart + 24);
+              movieDuration = rawDur64 === 0xFFFFFFFFFFFFFFFFn ? 0 : Number(rawDur64);
+            } else if (version === 0 && contentStart + 20 <= contentEnd) {
               movieTimescale = view.getUint32(contentStart + 12);
-              movieDuration = view.getUint32(contentStart + 16);
+              const rawDur32 = view.getUint32(contentStart + 16);
+              movieDuration = rawDur32 === 0xFFFFFFFF ? 0 : rawDur32;
             }
           } else if (boxType === "trak") {
             const trk = {
@@ -482,41 +858,55 @@
               elstDurationSec: null,
               sttsDurationSec: null,
               stszSampleCount: 0,
-              stszNonEmptyRatio: 1
+              stszNonEmptyRatio: 1,
+              _rawTkhdDuration: 0,
+              _rawElstDuration: 0,
+              _rawMdhdDuration: 0,
+              _rawSttsEffectiveDelta: 0
             };
-            parseContainer(contentStart, contentEnd, trk);
+            parseContainer(contentStart, contentEnd, trk, depth + 1);
             tracks.push(trk);
           } else if (boxType === "tkhd" && currentTrack && contentStart + 24 <= contentEnd) {
             const version = view.getUint8(contentStart);
             let rawDur = 0;
             if (version === 1 && contentStart + 36 <= contentEnd) {
-              rawDur = Number(view.getBigUint64(contentStart + 28));
+              const rawDur64 = view.getBigUint64(contentStart + 28);
+              rawDur = rawDur64 === 0xFFFFFFFFFFFFFFFFn ? 0 : Number(rawDur64);
             } else if (version === 0 && contentStart + 24 <= contentEnd) {
-              rawDur = view.getUint32(contentStart + 20);
+              const rawDur32 = view.getUint32(contentStart + 20);
+              rawDur = rawDur32 === 0xFFFFFFFF ? 0 : rawDur32;
             }
-            if (movieTimescale > 0 && rawDur > 0) {
-              currentTrack.tkhdDurationSec = rawDur / movieTimescale;
+            if (rawDur > 0) {
+              currentTrack._rawTkhdDuration = rawDur;
             }
           } else if ((boxType === "edts" || boxType === "mdia" || boxType === "minf" || boxType === "stbl") && currentTrack) {
-            parseContainer(contentStart, contentEnd, currentTrack);
+            parseContainer(contentStart, contentEnd, currentTrack, depth + 1);
           } else if (boxType === "elst" && currentTrack && contentStart + 8 <= contentEnd) {
             const version = view.getUint8(contentStart);
-            const entryCount = view.getUint32(contentStart + 4);
-            let ePos = contentStart + 8;
-            let totalElstDur = 0;
-            for (let i = 0; i < entryCount; i++) {
-              if (version === 1) {
-                if (ePos + 20 > contentEnd) break;
-                totalElstDur += Number(view.getBigUint64(ePos));
-                ePos += 20;
-              } else {
-                if (ePos + 12 > contentEnd) break;
-                totalElstDur += view.getUint32(ePos);
-                ePos += 12;
+            if (version === 0 || version === 1) {
+              const entryCount = view.getUint32(contentStart + 4);
+              let ePos = contentStart + 8;
+              let totalElstDur = 0;
+              for (let i = 0; i < entryCount; i++) {
+                if (version === 1) {
+                  if (ePos + 20 > contentEnd) break;
+                  const segDur64 = view.getBigUint64(ePos);
+                  if (segDur64 !== 0xFFFFFFFFFFFFFFFFn) {
+                    totalElstDur += Number(segDur64);
+                  }
+                  ePos += 20;
+                } else {
+                  if (ePos + 12 > contentEnd) break;
+                  const segDur32 = view.getUint32(ePos);
+                  if (segDur32 !== 0xFFFFFFFF) {
+                    totalElstDur += segDur32;
+                  }
+                  ePos += 12;
+                }
               }
-            }
-            if (movieTimescale > 0 && totalElstDur > 0) {
-              currentTrack.elstDurationSec = totalElstDur / movieTimescale;
+              if (totalElstDur > 0) {
+                currentTrack._rawElstDuration = totalElstDur;
+              }
             }
           } else if (boxType === "mdhd" && currentTrack && contentStart + 20 <= contentEnd) {
             const version = view.getUint8(contentStart);
@@ -524,15 +914,15 @@
             let dur = 0;
             if (version === 1 && contentStart + 32 <= contentEnd) {
               ts = view.getUint32(contentStart + 20);
-              dur = Number(view.getBigUint64(contentStart + 24));
-            } else {
+              const dur64 = view.getBigUint64(contentStart + 24);
+              dur = dur64 === 0xFFFFFFFFFFFFFFFFn ? 0 : Number(dur64);
+            } else if (version === 0 && contentStart + 20 <= contentEnd) {
               ts = view.getUint32(contentStart + 12);
-              dur = view.getUint32(contentStart + 16);
+              const dur32 = view.getUint32(contentStart + 16);
+              dur = dur32 === 0xFFFFFFFF ? 0 : dur32;
             }
-            currentTrack.mdhdTimescale = ts;
-            if (ts > 0 && dur > 0) {
-              currentTrack.mdhdDurationSec = dur / ts;
-            }
+            if (ts > 0) currentTrack.mdhdTimescale = ts;
+            if (dur > 0) currentTrack._rawMdhdDuration = dur;
           } else if (boxType === "hdlr" && currentTrack && contentStart + 12 <= contentEnd) {
             currentTrack.handlerType = readType(contentStart + 8);
           } else if (boxType === "stts" && currentTrack && contentStart + 8 <= contentEnd) {
@@ -553,19 +943,16 @@
               lastEntryDelta = sd;
               sPos += 8;
             }
-            const ts = currentTrack.mdhdTimescale || movieTimescale;
-            if (ts > 0 && totalDelta > 0) {
-              // If the final stts entry is a single stretched hold frame (> 0.5s while normal frames are ~0.033s),
-              // exclude that artificial trailing hold delta!
+            if (totalDelta > 0) {
               let effectiveDelta = totalDelta;
-              if (entryCount >= 2 && lastEntryCount <= 2 && totalSamples > 10) {
-                const lastFrameSec = (lastEntryCount * lastEntryDelta) / ts;
-                const avgPriorFrameSec = ((totalDelta - lastEntryCount * lastEntryDelta) / Math.max(1, totalSamples - lastEntryCount)) / ts;
-                if (lastFrameSec > 0.5 && avgPriorFrameSec > 0 && lastFrameSec > avgPriorFrameSec * 6) {
-                  effectiveDelta -= lastEntryCount * lastEntryDelta;
+              if (entryCount >= 2 && lastEntryCount <= 2 && totalSamples > 10 && lastEntryDelta > 0) {
+                const avgPriorDelta = (totalDelta - lastEntryCount * lastEntryDelta) / Math.max(1, totalSamples - lastEntryCount);
+                if (avgPriorDelta > 0 && lastEntryCount * lastEntryDelta > avgPriorDelta * 6) {
+                  currentTrack._sttsCandidatePriorDelta = avgPriorDelta;
+                  currentTrack._sttsTrailingHoldDelta = lastEntryCount * lastEntryDelta;
                 }
               }
-              currentTrack.sttsDurationSec = effectiveDelta / ts;
+              currentTrack._rawSttsEffectiveDelta = effectiveDelta;
             }
           } else if (boxType === "stsz" && currentTrack && contentStart + 12 <= contentEnd) {
             // Sample Size box: detects if trailing video frames are tiny duplicate/frozen P/B repeat packets
@@ -573,17 +960,12 @@
             const sampleCount = view.getUint32(contentStart + 8);
             currentTrack.stszSampleCount = sampleCount;
             if (uniformSize === 0 && sampleCount > 20 && contentStart + 12 + sampleCount * 4 <= contentEnd) {
-              // Compute average sample size across the first half of the video (active motion)
               const activeSampleCount = Math.max(10, Math.floor(sampleCount * 0.45));
               let sumFirstHalf = 0;
               for (let i = 0; i < activeSampleCount; i++) {
                 sumFirstHalf += view.getUint32(contentStart + 12 + i * 4);
               }
               const avgActiveSampleBytes = sumFirstHalf / activeSampleCount;
-              // A frozen/static frame tail in H.264/HEVC encodes P/B frames that are < 8% of normal motion frame size (or < 180 bytes)
-              // while any keyframes (IDR) inside the static tail appear only once every 30-250 frames.
-              // Scan backward and require at least 5 out of 6 consecutive frames to exceed the motion threshold
-              // so isolated static IDR keyframes don't mask a frozen tail AND active motion frames aren't diluted!
               const freezeThresholdBytes = Math.max(180, Math.min(1200, avgActiveSampleBytes * 0.08));
               let lastRealSampleIdx = sampleCount - 1;
               while (lastRealSampleIdx > 6) {
@@ -607,18 +989,41 @@
         }
       };
 
-      parseContainer(0, buf.byteLength, null);
+      parseContainer(0, buf.byteLength, null, 0);
 
       const movieDurationSec = movieTimescale > 0 && movieDuration > 0 ? movieDuration / movieTimescale : null;
       let videoTrackDuration = null;
       let audioTrackDuration = null;
 
       for (const t of tracks) {
+        const ts = t.mdhdTimescale || movieTimescale;
+        if (t.mdhdTimescale > 0 && t._rawMdhdDuration > 0) {
+          t.mdhdDurationSec = t._rawMdhdDuration / t.mdhdTimescale;
+        }
+        if (movieTimescale > 0 && t._rawTkhdDuration > 0) {
+          t.tkhdDurationSec = t._rawTkhdDuration / movieTimescale;
+        }
+        if (movieTimescale > 0 && t._rawElstDuration > 0) {
+          t.elstDurationSec = t._rawElstDuration / movieTimescale;
+        }
+        if (ts > 0 && t._rawSttsEffectiveDelta > 0) {
+          let effectiveDelta = t._rawSttsEffectiveDelta;
+          if (t._sttsTrailingHoldDelta && (t._sttsTrailingHoldDelta / ts) > 0.5 && (t._sttsCandidatePriorDelta / ts) > 0) {
+            effectiveDelta -= t._sttsTrailingHoldDelta;
+          }
+          t.sttsDurationSec = effectiveDelta / ts;
+        }
+        delete t._rawTkhdDuration;
+        delete t._rawElstDuration;
+        delete t._rawMdhdDuration;
+        delete t._rawSttsEffectiveDelta;
+        delete t._sttsCandidatePriorDelta;
+        delete t._sttsTrailingHoldDelta;
+
         const candidates = [t.mdhdDurationSec, t.tkhdDurationSec, t.elstDurationSec, t.sttsDurationSec].filter(
           (v) => typeof v === "number" && Number.isFinite(v) && v > 0.1
         );
         if (candidates.length === 0) continue;
-        // Use the shortest positive duration reported across mdhd / tkhd / elst / stts for that track
         let effectiveTrackDur = Math.min(...candidates);
         if (t.handlerType === "vide" && typeof t.stszNonEmptyRatio === "number" && t.stszNonEmptyRatio < 0.96) {
           effectiveTrackDur = Math.max(0.25, effectiveTrackDur * t.stszNonEmptyRatio);
@@ -682,14 +1087,26 @@
         }
         return new Promise((resolve, reject) => {
           const u = URL.createObjectURL(blob);
+          let settled = false;
           probeVideo.preload = "metadata";
           probeVideo.muted = true;
           const cleanup = () => {
+            probeVideo.onloadedmetadata = null;
+            probeVideo.onerror = null;
             probeVideo.removeAttribute("src");
             try { probeVideo.load(); } catch (_) {}
             URL.revokeObjectURL(u);
           };
+          const timeoutId = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new Error(`Timed out reading video metadata (${mimeType}).`));
+          }, 10000);
           probeVideo.onloadedmetadata = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeoutId);
             const rawDur = Number.isFinite(probeVideo.duration) ? probeVideo.duration : null;
             const effectiveDur = (mp4Meta.videoTrackDuration && rawDur && rawDur > mp4Meta.videoTrackDuration + 0.08)
               ? mp4Meta.videoTrackDuration
@@ -705,6 +1122,9 @@
             resolve(meta);
           };
           probeVideo.onerror = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeoutId);
             cleanup();
             reject(new Error(`Browser failed to decode video stream (${mimeType}). Try WebM (VP9) or MP4 (H.264).`));
           };
@@ -740,7 +1160,7 @@
       );
     }
 
-    let mimeType = (fileOrBlob.type || options.mimeType || "").toLowerCase().trim();
+    let mimeType = (fileOrBlob.type || options.mimeType || "").split(";")[0].trim().toLowerCase();
     const rawName = String(fileOrBlob.name || options.name || "untitled-media").trim();
 
     if (!mimeType) {
@@ -752,7 +1172,7 @@
       else if (/\.svg$/i.test(rawName)) mimeType = "image/svg+xml";
       else if (/\.webm$/i.test(rawName)) mimeType = "video/webm";
       else if (/\.mp4$/i.test(rawName)) mimeType = "video/mp4";
-      else if (/\.ogv|\.ogg$/i.test(rawName)) mimeType = "video/ogg";
+      else if (/\.(?:ogv|ogg)$/i.test(rawName)) mimeType = "video/ogg";
     }
 
     const isImage = SUPPORTED_IMAGE_MIMES.has(mimeType);
@@ -802,30 +1222,6 @@
     const canConvertRaster = (mimeType === "image/png" || mimeType === "image/jpeg") && !animatedGif;
     const shouldConvert = options.convertToWebP === true && canConvertRaster;
 
-    const db = await openExtensionMediaDB();
-    const savedRecords = [];
-
-    if (shouldConvert && options.preserveOriginal !== false) {
-      const origId = "media_orig_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
-      const origRecord = {
-        id: origId,
-        name: rawName + " (Original)",
-        mimeType,
-        mediaType: "image",
-        size: workingBlob.size,
-        width,
-        height,
-        duration: null,
-        isAnimated: false,
-        isOriginalBackup: true,
-        createdAt: Date.now() - 1,
-        blob: workingBlob
-      };
-      await putRecordWithQuotaGuard(db, origRecord);
-      savedRecords.push(origRecord);
-      conversionReport.keptOriginalId = origId;
-    }
-
     if (shouldConvert) {
       conversionReport.attempted = true;
       try {
@@ -855,6 +1251,29 @@
       conversionReport.reason = "Vector SVG sanitized and preserved natively without rasterization.";
     }
 
+    const db = await openExtensionMediaDB();
+    const savedRecords = [];
+    let origRecord = null;
+
+    if (conversionReport.converted && options.preserveOriginal !== false) {
+      const origId = "media_orig_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
+      origRecord = {
+        id: origId,
+        name: rawName + " (Original)",
+        mimeType,
+        mediaType: "image",
+        size: workingBlob.size,
+        width: meta.width,
+        height: meta.height,
+        duration: null,
+        isAnimated: false,
+        isOriginalBackup: true,
+        createdAt: Date.now() - 1,
+        blob: workingBlob
+      };
+      conversionReport.keptOriginalId = origId;
+    }
+
     const primaryId = options.id || ("media_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8));
     const primaryRecord = {
       id: primaryId,
@@ -876,8 +1295,13 @@
       blob: finalBlob
     };
 
-    await putRecordWithQuotaGuard(db, primaryRecord);
-    savedRecords.unshift(primaryRecord);
+    if (origRecord) {
+      await putRecordsWithQuotaGuard(db, [origRecord, primaryRecord]);
+      savedRecords.push(primaryRecord, origRecord);
+    } else {
+      await putRecordWithQuotaGuard(db, primaryRecord);
+      savedRecords.push(primaryRecord);
+    }
 
     return {
       primaryRecord: stripBlobFromMetadata(primaryRecord),
@@ -886,7 +1310,14 @@
     };
   }
 
-  function putRecordWithQuotaGuard(db, record) {
+  function mapQuotaOrIdbError(err, fallbackMsg) {
+    if (err && (err.name === "QuotaExceededError" || /quota/i.test(err.message || ""))) {
+      return new Error("Browser storage quota exceeded. Existing files were preserved; please delete unused items from the Media Library.");
+    }
+    return err || new Error(fallbackMsg);
+  }
+
+  function putRecordsWithQuotaGuard(db, records) {
     return new Promise((resolve, reject) => {
       let tx;
       try {
@@ -895,25 +1326,19 @@
         dbInstancePromise = null;
         return reject(err);
       }
-      const req = tx.objectStore(MEDIA_STORE).put(record);
-      req.onerror = () => {
-        const err = req.error;
-        if (err && (err.name === "QuotaExceededError" || /quota/i.test(err.message || ""))) {
-          reject(new Error("Browser storage quota exceeded. Existing files were preserved; please delete unused items from the Media Library."));
-        } else {
-          reject(err || new Error("Failed to write media record to IndexedDB."));
-        }
-      };
-      tx.oncomplete = () => resolve(record);
-      tx.onerror = () => {
-        const err = tx.error;
-        if (err && (err.name === "QuotaExceededError" || /quota/i.test(err.message || ""))) {
-          reject(new Error("Browser storage quota exceeded. Existing files were preserved; please delete unused items from the Media Library."));
-        } else {
-          reject(err || new Error("IndexedDB transaction failed."));
-        }
-      };
+      const store = tx.objectStore(MEDIA_STORE);
+      for (const record of records) {
+        const req = store.put(record);
+        req.onerror = () => reject(mapQuotaOrIdbError(req.error, "Failed to write media record to IndexedDB."));
+      }
+      tx.oncomplete = () => resolve(records);
+      tx.onerror = () => reject(mapQuotaOrIdbError(tx.error, "IndexedDB transaction failed."));
+      tx.onabort = () => reject(mapQuotaOrIdbError(tx.error, "IndexedDB transaction aborted."));
     });
+  }
+
+  function putRecordWithQuotaGuard(db, record) {
+    return putRecordsWithQuotaGuard(db, [record]).then(() => record);
   }
 
   function stripBlobFromMetadata(rec) {
@@ -928,10 +1353,18 @@
       try {
         const db = await openExtensionMediaDB();
         records = await new Promise((resolve, reject) => {
-          const tx = db.transaction(MEDIA_STORE, "readonly");
+          let tx;
+          try {
+            tx = db.transaction(MEDIA_STORE, "readonly");
+          } catch (err) {
+            dbInstancePromise = null;
+            return reject(err);
+          }
           const req = tx.objectStore(MEDIA_STORE).getAll();
           req.onsuccess = () => resolve(req.result || []);
-          req.onerror = () => reject(req.error);
+          req.onerror = () => reject(req.error || new Error("Failed to read media metadata."));
+          tx.onerror = () => reject(tx.error || new Error("IndexedDB transaction failed."));
+          tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted."));
         });
       } catch (_) {}
     }
@@ -971,11 +1404,19 @@
     }
     if (typeof indexedDB === "undefined") return null;
     const db = await openExtensionMediaDB();
-    return new Promise((resolve) => {
-      const tx = db.transaction(MEDIA_STORE, "readonly");
+    return new Promise((resolve, reject) => {
+      let tx;
+      try {
+        tx = db.transaction(MEDIA_STORE, "readonly");
+      } catch (err) {
+        dbInstancePromise = null;
+        return reject(err);
+      }
       const req = tx.objectStore(MEDIA_STORE).get(id);
       req.onsuccess = () => resolve(req.result || null);
       req.onerror = () => resolve(null);
+      tx.onerror = () => reject(tx.error || new Error("IndexedDB transaction failed."));
+      tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted."));
     });
   }
 
@@ -983,10 +1424,17 @@
     if (!id || id.startsWith("preset_") || typeof indexedDB === "undefined") return false;
     const db = await openExtensionMediaDB();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(MEDIA_STORE, "readwrite");
+      let tx;
+      try {
+        tx = db.transaction(MEDIA_STORE, "readwrite");
+      } catch (err) {
+        dbInstancePromise = null;
+        return reject(err);
+      }
       tx.objectStore(MEDIA_STORE).delete(id);
       tx.oncomplete = () => resolve(true);
-      tx.onerror = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error || new Error("IndexedDB transaction failed."));
+      tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted."));
     });
   }
 
@@ -996,10 +1444,18 @@
       try {
         const db = await openExtensionMediaDB();
         records = await new Promise((resolve, reject) => {
-          const tx = db.transaction(MEDIA_STORE, "readonly");
+          let tx;
+          try {
+            tx = db.transaction(MEDIA_STORE, "readonly");
+          } catch (err) {
+            dbInstancePromise = null;
+            return reject(err);
+          }
           const req = tx.objectStore(MEDIA_STORE).getAll();
           req.onsuccess = () => resolve(req.result || []);
-          req.onerror = () => reject(req.error);
+          req.onerror = () => reject(req.error || new Error("Failed to read storage stats."));
+          tx.onerror = () => reject(tx.error || new Error("IndexedDB transaction failed."));
+          tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted."));
         });
       } catch (_) {}
     }
@@ -1091,37 +1547,42 @@
     let runningHash = 0x811c9dc5;
     let cancelled = false;
     let completed = false;
+    let readChain = Promise.resolve();
 
     const { blob: _omitted, ...metadata } = record;
 
-    async function readNextChunkPacket() {
-      if (cancelled) throw new Error(`Transfer ${transferId} was cancelled.`);
-      if (completed || currentChunkIndex >= totalChunks) return null;
+    function readNextChunkPacket() {
+      const task = readChain.then(async () => {
+        if (cancelled) throw new Error(`Transfer ${transferId} was cancelled.`);
+        if (completed || currentChunkIndex >= totalChunks) return null;
 
-      const idx = currentChunkIndex;
-      const start = idx * chunkSize;
-      const end = Math.min(totalBytes, start + chunkSize);
-      const sliceBlob = blob.slice(start, end);
-      const buf = await sliceBlob.arrayBuffer();
-      if (cancelled) throw new Error(`Transfer ${transferId} was cancelled.`);
+        const idx = currentChunkIndex;
+        const start = idx * chunkSize;
+        const end = Math.min(totalBytes, start + chunkSize);
+        const sliceBlob = blob.slice(start, end);
+        const buf = await sliceBlob.arrayBuffer();
+        if (cancelled) throw new Error(`Transfer ${transferId} was cancelled.`);
 
-      const bytes = new Uint8Array(buf);
-      runningHash = updateFnv1a32(bytes, runningHash);
-      currentChunkIndex++;
+        const bytes = new Uint8Array(buf);
+        runningHash = updateFnv1a32(bytes, runningHash);
+        currentChunkIndex++;
 
-      const isFinalChunk = currentChunkIndex >= totalChunks;
-      if (isFinalChunk) completed = true;
+        const isFinalChunk = currentChunkIndex >= totalChunks;
+        if (isFinalChunk) completed = true;
 
-      return {
-        transferId,
-        chunkIndex: idx,
-        totalChunks,
-        byteLength: bytes.length,
-        totalBytes,
-        chunkBase64: uint8SliceToBase64(bytes),
-        checksumSoFar: runningHash >>> 0,
-        isFinalChunk
-      };
+        return {
+          transferId,
+          chunkIndex: idx,
+          totalChunks,
+          byteLength: bytes.length,
+          totalBytes,
+          chunkBase64: uint8SliceToBase64(bytes),
+          checksumSoFar: runningHash >>> 0,
+          isFinalChunk
+        };
+      });
+      readChain = task.catch(() => {});
+      return task;
     }
 
     function cancel() {
@@ -1155,7 +1616,7 @@
       totalChunks
     } = initPacket || {};
 
-    if (!transferId || typeof totalBytes !== "number" || totalBytes < 0 || !totalChunks || totalChunks < 1) {
+    if (typeof transferId !== "string" || !transferId || !Number.isSafeInteger(totalBytes) || totalBytes < 0) {
       throw new Error("Invalid transfer initialization packet.");
     }
 
@@ -1164,6 +1625,11 @@
       throw new Error(
         `Incoming media (${formatBytes(totalBytes)}) exceeds the maximum limit of ${formatBytes(maxBytes)}.`
       );
+    }
+
+    const maxExpectedChunks = Math.max(1, Math.ceil(totalBytes / 4096) + 2);
+    if (!Number.isSafeInteger(totalChunks) || totalChunks < 1 || totalChunks > maxExpectedChunks) {
+      throw new Error("Invalid transfer initialization packet.");
     }
 
     const parts = [];
@@ -1177,14 +1643,37 @@
         throw new Error(`Receiver session ${transferId} is already disposed.`);
       }
       if (!packet || packet.transferId !== transferId) {
+        dispose();
         throw new Error(`Transfer ID mismatch: expected ${transferId}, got ${packet?.transferId}.`);
       }
-      if (packet.chunkIndex !== expectedChunkIndex) {
+      if (
+        expectedChunkIndex >= totalChunks ||
+        !Number.isSafeInteger(packet.chunkIndex) ||
+        packet.chunkIndex !== expectedChunkIndex
+      ) {
+        dispose();
         throw new Error(`Out-of-order chunk in ${transferId}: expected index ${expectedChunkIndex}, got ${packet.chunkIndex}.`);
       }
+      if (typeof packet.chunkBase64 !== "string") {
+        dispose();
+        throw new Error(`Invalid chunk payload encoding in ${transferId}.`);
+      }
 
-      const bytes = base64ToUint8Slice(packet.chunkBase64 || "");
+      let bytes;
+      try {
+        bytes = base64ToUint8Slice(packet.chunkBase64);
+      } catch (err) {
+        dispose();
+        throw new Error(`Failed to decode chunk ${packet.chunkIndex} in ${transferId}: ${err.message || "invalid base64"}`);
+      }
+
+      const isFinalExpected = expectedChunkIndex === totalChunks - 1;
+      if (!isFinalExpected && bytes.length === 0) {
+        dispose();
+        throw new Error(`Empty non-final chunk ${packet.chunkIndex} rejected in ${transferId}.`);
+      }
       if (bytes.length !== packet.byteLength) {
+        dispose();
         throw new Error(`Chunk ${packet.chunkIndex} byte length mismatch (${bytes.length} vs ${packet.byteLength}).`);
       }
       if (receivedBytes + bytes.length > totalBytes) {
@@ -1475,7 +1964,7 @@
         ? new URL(urlOrLocation)
         : new URL(urlOrLocation.href || `${urlOrLocation.protocol}//${urlOrLocation.host}`);
       if (u.protocol === "file:") {
-        const cleanPath = (u.pathname || "/").replace(/\/[^/]*$/, "") || "/";
+        const cleanPath = (u.pathname || "/").replace(/\/[^/]*$/, "/") || "/";
         return {
           originKey: `file://${cleanPath}`,
           protocol: "file:",
@@ -1602,7 +2091,7 @@
         return { matches: true, specificity: recId.port === (pageIdentity.port || "") ? 600 : 550 };
       }
       if (pageHost.endsWith("." + recHost)) {
-        const depth = recHost.split(".").length;
+        const depth = Math.min(recHost.split(".").length, 9);
         return { matches: true, specificity: 300 + depth * 20 + Math.min(recHost.length, 100) * 0.01 };
       }
       // `www.` normalization in subdomain scope: a record saved on `www.example.com`
@@ -1613,7 +2102,7 @@
           return { matches: true, specificity: 500 };
         }
         if (pageHost.endsWith("." + recStripped)) {
-          const depth = recStripped.split(".").length;
+          const depth = Math.min(recStripped.split(".").length, 9);
           return { matches: true, specificity: 300 + depth * 20 - 1 + Math.min(recStripped.length, 100) * 0.01 };
         }
       }
@@ -1758,9 +2247,8 @@
     };
 
     const applyThemeIfPresent = (record, themeToApply) => {
-      if (!themeToApply) return record;
       const cloned = JSON.parse(JSON.stringify(record));
-      if (!cloned.components || Object.keys(cloned.components).length === 0) {
+      if (themeToApply && (!cloned.components || Object.keys(cloned.components).length === 0)) {
         if (themeToApply.defaultMedia?.mediaId || (Array.isArray(themeToApply.defaultMedia?.playlist) && themeToApply.defaultMedia.playlist.length > 0)) {
           cloned.components = {
             root_page: {
@@ -1771,7 +2259,7 @@
           };
         }
       }
-      return resolveEffectiveConfig(cloned, themeToApply, globalSettings);
+      return resolveEffectiveConfig(cloned, themeToApply || null, globalSettings);
     };
 
     if (initialFetch[directStorageKey]) {
@@ -1790,12 +2278,19 @@
       const allStored = await storageArea.get(candidateKeys);
       let bestRecord = null;
       let bestSpecificity = 0;
+      let bestUpdatedAt = -1;
 
       for (const record of Object.values(allStored)) {
         if (!record || typeof record !== "object") continue;
         const evalMatch = doesSiteRecordMatchIdentity(record, identity);
-        if (evalMatch.matches && evalMatch.specificity > bestSpecificity) {
+        const updatedAt = Number(record.updatedAt || 0);
+        if (
+          evalMatch.matches &&
+          (evalMatch.specificity > bestSpecificity ||
+            (evalMatch.specificity === bestSpecificity && updatedAt > bestUpdatedAt))
+        ) {
           bestSpecificity = evalMatch.specificity;
+          bestUpdatedAt = updatedAt;
           bestRecord = record;
         }
       }
@@ -1833,26 +2328,25 @@
     return {
       matched: false,
       siteKey: identity.originKey,
-      siteConfig: defaultConfig,
+      siteConfig: applyThemeIfPresent(defaultConfig, null),
       domainTheme: null
     };
   }
 
   async function saveSiteConfigConflictSafeUnlocked(storageArea, rawSiteKey, incomingConfig, options = {}) {
+      const safeIncoming = incomingConfig === null ? null : stripDangerousKeys(incomingConfig);
       const identity = deriveSiteIdentity(rawSiteKey);
       const siteKey = /^https?:\/\/|^file:\/\//i.test(rawSiteKey)
         ? identity.originKey
-        : (incomingConfig?.siteKey || identity.originKey);
+        : (safeIncoming?.siteKey || identity.originKey);
       const storageKey = makeStorageKeyForSite(siteKey);
 
       const stored = await storageArea.get([storageKey, SITE_INDEX_KEY]);
       const currentRecord = stored[storageKey] || null;
-      const indexMap = stored[SITE_INDEX_KEY] && typeof stored[SITE_INDEX_KEY] === "object"
-        ? { ...stored[SITE_INDEX_KEY] }
-        : {};
+      const indexMap = copySafeMapToNullProto(stored[SITE_INDEX_KEY]);
 
       // Handle explicit deletion / reset of site config
-      if (incomingConfig === null) {
+      if (safeIncoming === null) {
         await storageArea.remove([storageKey]);
         delete indexMap[siteKey];
         await storageArea.set({ [SITE_INDEX_KEY]: indexMap });
@@ -1877,24 +2371,25 @@
         ? Number(options.expectedRevision)
         : null;
 
-      let finalComponents = { ...(incomingConfig.components || {}) };
+      let finalComponents = copySafeMapToNullProto(safeIncoming.components);
       let mergedNonOverlapping = false;
 
       if (currentRecord && expectedRev !== null && expectedRev !== currentRev && !options.forceOverwrite) {
         // Detect whether we can safely merge disjoint component additions or if there is a true conflict
-        const baseComponents = options.baseComponents || null;
-        const currComps = currentRecord.components || {};
-        const incComps = incomingConfig.components || {};
+        const baseComponents = options.baseComponents ? stripDangerousKeys(options.baseComponents) : null;
+        const currComps = copySafeMapToNullProto(currentRecord.components);
+        const incComps = copySafeMapToNullProto(safeIncoming.components);
 
         let hasOverlappingConflict = false;
-        if (incomingConfig.enabled !== undefined && incomingConfig.enabled !== currentRecord.enabled) {
+        if (safeIncoming.enabled !== undefined && safeIncoming.enabled !== currentRecord.enabled) {
           hasOverlappingConflict = true;
         }
 
         const allCompKeys = new Set([...Object.keys(currComps), ...Object.keys(incComps)]);
-        const merged = { ...currComps };
+        const merged = copySafeMapToNullProto(currComps);
 
         for (const k of allCompKeys) {
+          if (DANGEROUS_KEYS.has(k)) continue;
           const inCurr = JSON.stringify(currComps[k] || null);
           const inInc = JSON.stringify(incComps[k] || null);
           const inBase = baseComponents ? JSON.stringify(baseComponents[k] || null) : null;
@@ -1939,12 +2434,15 @@
       }
 
       const nextRevision = currentRev + 1;
+      const nextEnabled = safeIncoming.enabled !== undefined
+        ? safeIncoming.enabled !== false
+        : (currentRecord ? currentRecord.enabled !== false : true);
       const nextRecord = {
         siteKey,
         hostname: identity.hostname,
-        matchScope: incomingConfig.matchScope || currentRecord?.matchScope || "origin",
-        enabled: incomingConfig.enabled !== false,
-        themeId: incomingConfig.themeId !== undefined ? incomingConfig.themeId : (currentRecord?.themeId || null),
+        matchScope: safeIncoming.matchScope || currentRecord?.matchScope || "origin",
+        enabled: nextEnabled,
+        themeId: safeIncoming.themeId !== undefined ? safeIncoming.themeId : (currentRecord?.themeId || null),
         revision: nextRevision,
         updatedAt: Date.now(),
         components: finalComponents
@@ -2020,51 +2518,66 @@
   }
 
   async function saveDomainThemeUnlocked(storageArea, themeData) {
-    if (!storageArea || !themeData || typeof themeData !== "object") {
+    if (!storageArea || !themeData || typeof themeData !== "object" || Array.isArray(themeData)) {
       throw new Error("Invalid domain theme payload.");
     }
-    const id = String(themeData.id || `theme_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-    const parsedDomain = normalizeThemeDomainPattern(themeData.domainPattern || themeData.domain || themeData.displayName || "custom");
-    const domain = parsedDomain.registrableDomain || deriveRegistrableDomain(themeData.domain || themeData.displayName || "custom");
+    const safeTheme = stripDangerousKeys(themeData);
+    if (safeTheme.id !== undefined && safeTheme.id !== null) {
+      if (typeof safeTheme.id !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(safeTheme.id)) {
+        throw new Error("Invalid domain theme ID.");
+      }
+    }
+    const id = String(safeTheme.id || `theme_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+    const parsedDomain = normalizeThemeDomainPattern(safeTheme.domainPattern || safeTheme.domain || safeTheme.displayName || "custom");
+    const domain = parsedDomain.registrableDomain || deriveRegistrableDomain(safeTheme.domain || safeTheme.displayName || "custom");
     const domainPattern = parsedDomain.rawPattern || domain;
     const key = makeStorageKeyForTheme(id);
+    const rawContrastMode = typeof safeTheme.defaultStyles?.textContrastMode === "string"
+      ? safeTheme.defaultStyles.textContrastMode
+      : "none";
 
     const record = {
       id,
       domain,
       domainPattern,
-      displayName: String(themeData.displayName || domainPattern || domain || "Custom Theme").trim(),
+      displayName: String(safeTheme.displayName || domainPattern || domain || "Custom Theme").trim(),
       defaultStyles: {
-        opacity: Math.max(0, Math.min(100, Number(themeData.defaultStyles?.opacity ?? 85))),
-        brightness: Number(themeData.defaultStyles?.brightness ?? 100),
-        contrast: Number(themeData.defaultStyles?.contrast ?? 100),
-        saturation: Number(themeData.defaultStyles?.saturation ?? 100),
-        blur: Math.max(0, Number(themeData.defaultStyles?.blur ?? 0)),
-        tintOpacity: Math.max(0, Math.min(95, Number(themeData.defaultStyles?.tintOpacity ?? 20))),
-        tintColor: themeData.defaultStyles?.tintColor || "#0f172a",
-        fitMode: themeData.defaultStyles?.fitMode || "cover"
+        opacity: clampFinite(safeTheme.defaultStyles?.opacity, 85, 0, 100),
+        brightness: clampFinite(safeTheme.defaultStyles?.brightness, 100, 0, 300),
+        contrast: clampFinite(safeTheme.defaultStyles?.contrast, 100, 0, 300),
+        saturation: clampFinite(safeTheme.defaultStyles?.saturation, 100, 0, 300),
+        blur: clampFinite(safeTheme.defaultStyles?.blur, 0, 0, 100),
+        backdropBlurPx: clampFinite(safeTheme.defaultStyles?.backdropBlurPx, 0, 0, 32),
+        textContrastMode: SAFE_TEXT_CONTRAST_MODES.has(rawContrastMode) ? rawContrastMode : "none",
+        tintOpacity: clampFinite(safeTheme.defaultStyles?.tintOpacity, 20, 0, 95),
+        tintColor: typeof safeTheme.defaultStyles?.tintColor === "string" && safeTheme.defaultStyles.tintColor.trim()
+          ? safeTheme.defaultStyles.tintColor.trim()
+          : "#0f172a",
+        fitMode: typeof safeTheme.defaultStyles?.fitMode === "string" && safeTheme.defaultStyles.fitMode.trim()
+          ? safeTheme.defaultStyles.fitMode.trim()
+          : "cover"
       },
       defaultMedia: {
-        type: themeData.defaultMedia?.type || (Array.isArray(themeData.defaultMedia?.playlist) && themeData.defaultMedia.playlist.length > 0 ? "playlist" : "single"),
-        mediaId: themeData.defaultMedia?.mediaId || null,
-        playlist: Array.isArray(themeData.defaultMedia?.playlist) ? [...themeData.defaultMedia.playlist] : [],
-        rotationIntervalSec: Number(themeData.defaultMedia?.rotationIntervalSec ?? 60),
-        rotationWaitForVideoEnd: themeData.defaultMedia?.rotationWaitForVideoEnd !== false
+        type: safeTheme.defaultMedia?.type || (Array.isArray(safeTheme.defaultMedia?.playlist) && safeTheme.defaultMedia.playlist.length > 0 ? "playlist" : "single"),
+        mediaId: safeTheme.defaultMedia?.mediaId || null,
+        playlist: Array.isArray(safeTheme.defaultMedia?.playlist)
+          ? safeTheme.defaultMedia.playlist.filter((pid) => typeof pid === "string" && pid.length > 0)
+          : [],
+        rotationIntervalSec: clampFinite(safeTheme.defaultMedia?.rotationIntervalSec, 60, 1, 3600000),
+        rotationWaitForVideoEnd: safeTheme.defaultMedia?.rotationWaitForVideoEnd !== false
       },
       audioDefaults: {
-        videoMuted: themeData.audioDefaults?.videoMuted !== false,
-        videoVolume: Math.max(0, Math.min(100, Number(themeData.audioDefaults?.videoVolume ?? 35)))
+        videoMuted: safeTheme.audioDefaults?.videoMuted !== false,
+        videoVolume: clampFinite(safeTheme.audioDefaults?.videoVolume, 35, 0, 100)
       },
-      assignedSites: Array.isArray(themeData.assignedSites) ? [...new Set(themeData.assignedSites.map(String))] : [],
-      autoInheritSubdomains: themeData.autoInheritSubdomains !== false,
-      createdAt: Number(themeData.createdAt || Date.now()),
+      assignedSites: Array.isArray(safeTheme.assignedSites) ? [...new Set(safeTheme.assignedSites.map(String))] : [],
+      autoInheritSubdomains: safeTheme.autoInheritSubdomains !== false,
+      createdAt: clampFinite(safeTheme.createdAt, Date.now(), 0),
       updatedAt: Date.now()
     };
 
     const indexRes = await storageArea.get([THEME_INDEX_KEY]);
-    const indexMap = indexRes[THEME_INDEX_KEY] && typeof indexRes[THEME_INDEX_KEY] === "object"
-      ? { ...indexRes[THEME_INDEX_KEY] }
-      : {};
+    const indexMap = copySafeMapToNullProto(indexRes[THEME_INDEX_KEY]);
 
     indexMap[id] = {
       id,
@@ -2095,32 +2608,46 @@
     return withStorageLock(async () => {
       const key = makeStorageKeyForTheme(themeId);
       const indexRes = await storageArea.get([THEME_INDEX_KEY]);
-      const indexMap = indexRes[THEME_INDEX_KEY] ? { ...indexRes[THEME_INDEX_KEY] } : {};
+      const indexMap = copySafeMapToNullProto(indexRes[THEME_INDEX_KEY]);
 
       if (options.unassignSites !== false) {
         const siteIndexRes = await storageArea.get([SITE_INDEX_KEY]);
-        const siteIndex = siteIndexRes[SITE_INDEX_KEY] || {};
+        const siteIndex = copySafeMapToNullProto(siteIndexRes[SITE_INDEX_KEY]);
         const siteKeys = Object.keys(siteIndex).map(makeStorageKeyForSite);
         if (siteKeys.length > 0) {
           const siteConfigs = await storageArea.get(siteKeys);
           const updates = {};
+          let siteIndexChanged = false;
           for (const [sk, cfg] of Object.entries(siteConfigs)) {
             if (cfg && cfg.themeId === themeId) {
               if (options.deleteSiteConfigs) {
                 await storageArea.remove([sk]);
                 delete siteIndex[cfg.siteKey];
+                siteIndexChanged = true;
               } else {
                 cfg.themeId = null;
+                cfg.revision = (Number(cfg.revision) || 0) + 1;
                 cfg.updatedAt = Date.now();
                 updates[sk] = cfg;
+                if (cfg.siteKey) {
+                  siteIndex[cfg.siteKey] = {
+                    ...(siteIndex[cfg.siteKey] || {}),
+                    siteKey: cfg.siteKey,
+                    hostname: cfg.hostname,
+                    matchScope: cfg.matchScope || "origin",
+                    revision: cfg.revision,
+                    updatedAt: cfg.updatedAt
+                  };
+                  siteIndexChanged = true;
+                }
               }
             }
           }
+          if (siteIndexChanged) {
+            updates[SITE_INDEX_KEY] = siteIndex;
+          }
           if (Object.keys(updates).length > 0) {
             await storageArea.set(updates);
-          }
-          if (options.deleteSiteConfigs) {
-            await storageArea.set({ [SITE_INDEX_KEY]: siteIndex });
           }
         }
       }
@@ -2137,17 +2664,34 @@
     if (!storageArea || !siteKey) return { ok: false, error: "Missing siteKey" };
     return withStorageLock(async () => {
       const storageKey = makeStorageKeyForSite(siteKey);
-      const res = await storageArea.get([storageKey]);
+      const res = await storageArea.get([storageKey, SITE_INDEX_KEY, THEME_INDEX_KEY]);
       const siteConfig = res[storageKey] || null;
 
       if (!siteConfig) {
         return { ok: false, error: "Site configuration not found for " + siteKey };
       }
 
+      const siteIndex = copySafeMapToNullProto(res[SITE_INDEX_KEY]);
+      const themeIndex = copySafeMapToNullProto(res[THEME_INDEX_KEY]);
+
       const prevThemeId = siteConfig.themeId;
       siteConfig.themeId = themeId || null;
+      siteConfig.revision = (Number(siteConfig.revision) || 0) + 1;
       siteConfig.updatedAt = Date.now();
-      await storageArea.set({ [storageKey]: siteConfig });
+      siteIndex[siteConfig.siteKey || siteKey] = {
+        ...(siteIndex[siteConfig.siteKey || siteKey] || {}),
+        siteKey: siteConfig.siteKey || siteKey,
+        hostname: siteConfig.hostname || deriveSiteIdentity(siteKey).hostname,
+        matchScope: siteConfig.matchScope || "origin",
+        revision: siteConfig.revision,
+        updatedAt: siteConfig.updatedAt
+      };
+      await storageArea.set({
+        [storageKey]: siteConfig,
+        [SITE_INDEX_KEY]: siteIndex
+      });
+
+      let themeIndexChanged = false;
 
       if (prevThemeId && prevThemeId !== themeId) {
         const prevKey = makeStorageKeyForTheme(prevThemeId);
@@ -2156,6 +2700,16 @@
           const prevTheme = prevRes[prevKey];
           prevTheme.assignedSites = (prevTheme.assignedSites || []).filter((s) => s !== siteKey);
           prevTheme.updatedAt = Date.now();
+          themeIndex[prevTheme.id || prevThemeId] = {
+            ...(themeIndex[prevTheme.id || prevThemeId] || {}),
+            id: prevTheme.id || prevThemeId,
+            domain: prevTheme.domain,
+            domainPattern: prevTheme.domainPattern,
+            displayName: prevTheme.displayName,
+            assignedSiteCount: prevTheme.assignedSites.length,
+            updatedAt: prevTheme.updatedAt
+          };
+          themeIndexChanged = true;
           await storageArea.set({ [prevKey]: prevTheme });
         }
       }
@@ -2169,9 +2723,23 @@
           if (!theme.assignedSites.includes(siteKey)) {
             theme.assignedSites.push(siteKey);
             theme.updatedAt = Date.now();
+            themeIndex[theme.id || themeId] = {
+              ...(themeIndex[theme.id || themeId] || {}),
+              id: theme.id || themeId,
+              domain: theme.domain,
+              domainPattern: theme.domainPattern,
+              displayName: theme.displayName,
+              assignedSiteCount: theme.assignedSites.length,
+              updatedAt: theme.updatedAt
+            };
+            themeIndexChanged = true;
             await storageArea.set({ [themeKey]: theme });
           }
         }
+      }
+
+      if (themeIndexChanged) {
+        await storageArea.set({ [THEME_INDEX_KEY]: themeIndex });
       }
 
       return { ok: true, siteConfig };
@@ -2183,9 +2751,9 @@
    * Priority order (highest specificity wins):
    * 1. Exact origin in `theme.assignedSites` (1000)
    * 2. Exact hostname in `theme.assignedSites` (900)
-   * 3. Wildcard pattern in `theme.assignedSites` (800 + labelDepth * 10)
-   * 4. Exact host / `www.`-normalized host match on `domainPattern` / `domain` (700 + labelDepth * 10)
-   * 5. Subdomain inheritance match on `domainPattern` / `domain` (500 + labelDepth * 10),
+   * 3. Wildcard pattern in `theme.assignedSites` (800 + min(labelDepth, 9) * 10)
+   * 4. Exact host / `www.`-normalized host match on `domainPattern` / `domain` (700 + min(labelDepth, 9) * 10)
+   * 5. Subdomain inheritance match on `domainPattern` / `domain` (500 + min(labelDepth, 19) * 10),
    *    so `*.app.example.com` (depth 3 -> 530) beats `*.example.com` (depth 2 -> 520).
    */
   function scoreThemeMatchForIdentity(theme, identity) {
@@ -2216,7 +2784,7 @@
         if (entryPattern.isWildcard) {
           if (!isIpOrLocalhostHost(pageHost) && !isIpOrLocalhostHost(entryPattern.baseHost)) {
             if (pageHost === entryPattern.baseHost || pageCanonical === entryPattern.baseHost || pageHost.endsWith("." + entryPattern.baseHost)) {
-              const depth = entryPattern.baseHost.split(".").length;
+              const depth = Math.min(entryPattern.baseHost.split(".").length, 9);
               consider(800 + depth * 10, "assigned-wildcard");
             }
           }
@@ -2245,11 +2813,11 @@
           consider(750, "exact-host");
         }
       } else {
-        const depth = pattern.baseHost.split(".").length;
+        const rawDepth = pattern.baseHost.split(".").length;
         if (pageHost === pattern.baseHost || pageCanonical === pattern.baseHost) {
-          consider(700 + depth * 10, "domain-exact");
+          consider(700 + Math.min(rawDepth, 9) * 10, "domain-exact");
         } else if (pageHost.endsWith("." + pattern.baseHost)) {
-          consider(500 + depth * 10, "subdomain-inherit");
+          consider(500 + Math.min(rawDepth, 19) * 10, "subdomain-inherit");
         }
       }
     }
@@ -2291,6 +2859,8 @@
       contrast: 100,
       saturation: 100,
       blur: 0,
+      backdropBlurPx: 0,
+      textContrastMode: "none",
       tintOpacity: 20,
       tintColor: "#0f172a",
       fitMode: "cover",
@@ -2305,45 +2875,51 @@
     const themeAudio = domainTheme?.audioDefaults || {};
     const themeMedia = domainTheme?.defaultMedia || {};
 
-    const effectiveDefaults = {
+    const effectiveStyleDefaults = {
       ...baseGlobalDefaults,
       ...themeStyles,
       ...themeAudio,
-      activeMediaId: themeMedia.mediaId || null,
-      playlist: Array.isArray(themeMedia.playlist) ? [...themeMedia.playlist] : [],
       rotationIntervalSec: themeMedia.rotationIntervalSec || baseGlobalDefaults.rotationIntervalSec,
       rotationWaitForVideoEnd: themeMedia.rotationWaitForVideoEnd !== false
     };
+    const defaultMediaId = themeMedia.mediaId || null;
+    const defaultPlaylist = Array.isArray(themeMedia.playlist) ? [...themeMedia.playlist] : [];
 
-    const cfg = siteConfig ? JSON.parse(JSON.stringify(siteConfig)) : { components: {} };
-    if (!cfg.components) cfg.components = {};
+    const cfg = siteConfig ? stripDangerousKeys(JSON.parse(JSON.stringify(siteConfig))) : { components: {} };
+    const resolvedComponents = Object.create(null);
 
-    for (const [compId, comp] of Object.entries(cfg.components)) {
-      if (!comp || typeof comp !== "object") continue;
+    for (const [compId, comp] of Object.entries(cfg.components || {})) {
+      if (DANGEROUS_KEYS.has(compId) || !comp || typeof comp !== "object") continue;
       const resolved = {
-        ...effectiveDefaults,
+        ...effectiveStyleDefaults,
         ...comp
       };
 
-      if (!resolved.activeMediaId && (!resolved.playlist || resolved.playlist.length === 0)) {
-        if (effectiveDefaults.activeMediaId) resolved.activeMediaId = effectiveDefaults.activeMediaId;
-        if (effectiveDefaults.playlist?.length) resolved.playlist = effectiveDefaults.playlist;
+      const hasOwnActiveMedia = typeof comp.activeMediaId === "string" && comp.activeMediaId.length > 0;
+      const hasOwnPlaylist = Array.isArray(comp.playlist) && comp.playlist.length > 0;
+
+      if (!hasOwnActiveMedia && !hasOwnPlaylist) {
+        if (defaultMediaId) resolved.activeMediaId = defaultMediaId;
+        resolved.playlist = [...defaultPlaylist];
+      } else {
+        resolved.playlist = Array.isArray(comp.playlist) ? [...comp.playlist] : [];
       }
 
-      cfg.components[compId] = resolved;
+      resolvedComponents[compId] = resolved;
     }
 
+    cfg.components = resolvedComponents;
     cfg.themeApplied = domainTheme ? domainTheme.id : null;
     return cfg;
   }
 
   async function getMediaUsageReferences(storageArea) {
-    if (!storageArea) return {};
+    if (!storageArea) return Object.create(null);
     const res = await storageArea.get(null);
-    const usage = {};
+    const usage = Object.create(null);
 
     function track(mediaId, siteInfo, themeInfo) {
-      if (!mediaId || typeof mediaId !== "string") return;
+      if (!mediaId || typeof mediaId !== "string" || DANGEROUS_KEYS.has(mediaId)) return;
       if (!usage[mediaId]) {
         usage[mediaId] = { count: 0, usedInSites: [], usedInThemes: [] };
       }
@@ -2392,6 +2968,8 @@
     if (!storageArea || !mediaId) return { ok: false, updatedSites: 0, updatedThemes: 0 };
     return withStorageLock(async () => {
       const allStored = await storageArea.get(null);
+      const siteIndex = copySafeMapToNullProto(allStored[SITE_INDEX_KEY]);
+      const themeIndex = copySafeMapToNullProto(allStored[THEME_INDEX_KEY]);
       const updates = {};
       let updatedSites = 0;
       let updatedThemes = 0;
@@ -2420,6 +2998,17 @@
             nextSite.revision = (Number(nextSite.revision) || 0) + 1;
             nextSite.updatedAt = Date.now();
             updates[k] = nextSite;
+            const sk = nextSite.siteKey || k.slice(SITE_KEY_PREFIX.length);
+            if (sk && !DANGEROUS_KEYS.has(sk)) {
+              siteIndex[sk] = {
+                ...(siteIndex[sk] || {}),
+                siteKey: sk,
+                hostname: nextSite.hostname,
+                matchScope: nextSite.matchScope || "origin",
+                revision: nextSite.revision,
+                updatedAt: nextSite.updatedAt
+              };
+            }
             updatedSites++;
           }
         } else if (k.startsWith(THEME_KEY_PREFIX) && v && typeof v === "object") {
@@ -2440,9 +3029,28 @@
           if (themeModified) {
             nextTheme.updatedAt = Date.now();
             updates[k] = nextTheme;
+            const tid = nextTheme.id || k.slice(THEME_KEY_PREFIX.length);
+            if (tid && !DANGEROUS_KEYS.has(tid)) {
+              themeIndex[tid] = {
+                ...(themeIndex[tid] || {}),
+                id: tid,
+                domain: nextTheme.domain,
+                domainPattern: nextTheme.domainPattern,
+                displayName: nextTheme.displayName,
+                assignedSiteCount: Array.isArray(nextTheme.assignedSites) ? nextTheme.assignedSites.length : 0,
+                updatedAt: nextTheme.updatedAt
+              };
+            }
             updatedThemes++;
           }
         }
+      }
+
+      if (updatedSites > 0) {
+        updates[SITE_INDEX_KEY] = siteIndex;
+      }
+      if (updatedThemes > 0) {
+        updates[THEME_INDEX_KEY] = themeIndex;
       }
 
       if (Object.keys(updates).length > 0) {
@@ -2457,16 +3065,47 @@
     if (!rawKey || typeof rawKey !== "string") return false;
     const trimmed = rawKey.trim();
     if (!trimmed) return false;
+    if (DANGEROUS_KEYS.has(trimmed.toLowerCase())) return false;
     if (/^(javascript|data|vbscript|blob|chrome|chrome-extension|moz-extension|about):/i.test(trimmed)) {
       return false;
     }
     try {
       const parsed = new URL(trimmed);
-      return parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "file:";
+      if (parsed.protocol === "file:") {
+        return Boolean(parsed.pathname);
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return false;
+      }
+      const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+      if (!host || DANGEROUS_KEYS.has(host) || /^\.+$|^-+$/.test(host)) {
+        return false;
+      }
+      return true;
     } catch (_) {
-      // Allow bare hostnames if they contain no scheme colon (except port digits)
-      if (/^[a-z0-9.-]+(?::\d+)?$/i.test(trimmed)) return true;
-      return false;
+      // Allow bare bracketed IPv6 literals (e.g. `[::1]`, `[::1]:8080`)
+      if (/^\[[0-9a-f:]+\](?::\d{1,5})?$/i.test(trimmed)) {
+        try {
+          const ipv6Url = new URL(`http://${trimmed}`);
+          return ipv6Url.hostname.startsWith("[");
+        } catch (_) {
+          return false;
+        }
+      }
+      // Allow bare hostnames / IPv4 with optional :port, rejecting degenerate labels like "..." or "-"
+      const bareMatch = trimmed.match(/^([a-z0-9.-]+)(?::(\d{1,5}))?$/i);
+      if (!bareMatch) return false;
+      const hostPart = bareMatch[1].toLowerCase();
+      if (DANGEROUS_KEYS.has(hostPart)) return false;
+      if (bareMatch[2] !== undefined) {
+        const portNum = Number(bareMatch[2]);
+        if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return false;
+      }
+      const labels = hostPart.split(".");
+      if (labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) {
+        return false;
+      }
+      return true;
     }
   }
 
@@ -2525,6 +3164,10 @@
             size: rec.size,
             width: rec.width,
             height: rec.height,
+            duration: rec.duration ?? null,
+            videoTrackDuration: rec.videoTrackDuration ?? null,
+            audioTrackDuration: rec.audioTrackDuration ?? null,
+            isAnimated: Boolean(rec.isAnimated),
             base64Data
           });
         }
@@ -2547,8 +3190,39 @@
     };
   }
 
+  function sanitizeImportedGlobalSettings(raw) {
+    if (!isPlainObjectOrNullProto(raw)) return null;
+    const clean = {};
+    const boolKeys = [
+      "extensionEnabled",
+      "ecoMode",
+      "autoConvertWebP",
+      "preserveOriginalOnConvert",
+      "respectReducedMotion",
+      "pauseAllBackgroundVideos"
+    ];
+    for (const key of boolKeys) {
+      if (Object.prototype.hasOwnProperty.call(raw, key) && typeof raw[key] === "boolean") {
+        clean[key] = raw[key];
+      }
+    }
+    const clampSetting = (key, min, max, integer) => {
+      if (!Object.prototype.hasOwnProperty.call(raw, key)) return;
+      const val = raw[key];
+      if (typeof val !== "number" || !Number.isFinite(val)) return;
+      const clamped = Math.min(max, Math.max(min, val));
+      clean[key] = integer ? Math.round(clamped) : clamped;
+    };
+    clampSetting("webpQuality", 0.1, 1, false);
+    clampSetting("maxImageDimension", 256, 16384, true);
+    clampSetting("maxConcurrentVideos", 0, 16, true);
+    clampSetting("maxMediaSizeBytes", 1024 * 1024, 2 * 1024 * 1024 * 1024, true);
+    clampSetting("warnMediaSizeBytes", 0, 2 * 1024 * 1024 * 1024, true);
+    return clean;
+  }
+
   function validateBackupPayload(payload) {
-    if (!payload || typeof payload !== "object") {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
       return { valid: false, error: "Backup file is empty or not valid JSON." };
     }
     const version = Number(payload.schemaVersion || payload.version || 0);
@@ -2556,13 +3230,22 @@
       return { valid: false, error: `Unsupported backup schema version: ${version}. Expected 1 or 2.` };
     }
 
-    const siteConfigs = Array.isArray(payload.siteConfigs) ? payload.siteConfigs : (payload.siteConfigs && typeof payload.siteConfigs === "object" ? Object.values(payload.siteConfigs) : []);
-    const domainThemes = Array.isArray(payload.domainThemes) ? payload.domainThemes : [];
-    const mediaBlobs = Array.isArray(payload.mediaBlobs) ? payload.mediaBlobs : [];
-    const siteAccess = Array.isArray(payload.siteAccess) ? payload.siteAccess : [];
+    if (payload.globalSettings !== undefined && payload.globalSettings !== null && !isPlainObjectOrNullProto(payload.globalSettings)) {
+      return { valid: false, error: "Rejected invalid globalSettings in backup: expected a plain object." };
+    }
+    if (payload.domainThemes !== undefined && payload.domainThemes !== null && !Array.isArray(payload.domainThemes)) {
+      return { valid: false, error: "Rejected invalid domainThemes in backup: expected an array." };
+    }
 
-    for (const site of siteConfigs) {
-      if (!site || typeof site !== "object") {
+    const rawSiteConfigs = Array.isArray(payload.siteConfigs)
+      ? payload.siteConfigs
+      : (isPlainObjectOrNullProto(payload.siteConfigs) ? Object.values(payload.siteConfigs) : []);
+    const rawDomainThemes = Array.isArray(payload.domainThemes) ? payload.domainThemes : [];
+    const rawMediaBlobs = Array.isArray(payload.mediaBlobs) ? payload.mediaBlobs : [];
+    const rawSiteAccess = Array.isArray(payload.siteAccess) ? payload.siteAccess : [];
+
+    for (const site of rawSiteConfigs) {
+      if (!isPlainObjectOrNullProto(site)) {
         return { valid: false, error: "Backup contains malformed site configuration entry." };
       }
       const keyCandidate = site.siteKey || site.origin || site.hostname || "";
@@ -2571,11 +3254,28 @@
       }
     }
 
-    for (const acc of siteAccess) {
+    for (const theme of rawDomainThemes) {
+      if (!isPlainObjectOrNullProto(theme)) {
+        return { valid: false, error: "Backup contains malformed domain theme entry." };
+      }
+      if (typeof theme.id !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(theme.id)) {
+        return { valid: false, error: `Rejected invalid domain theme ID in backup: ${String(theme.id || "").slice(0, 64)}` };
+      }
+      if (hasDangerousKeys(theme)) {
+        return { valid: false, error: "Rejected unsafe prototype key in backup domainTheme." };
+      }
+    }
+
+    for (const acc of rawSiteAccess) {
       if (acc && typeof acc === "object" && acc.origin && !isSafeHttpOrFileSiteKey(acc.origin)) {
         return { valid: false, error: `Rejected unsafe siteAccess origin in backup: ${String(acc.origin).slice(0, 64)}` };
       }
     }
+
+    const siteConfigs = stripDangerousKeys(rawSiteConfigs);
+    const domainThemes = stripDangerousKeys(rawDomainThemes);
+    const mediaBlobs = stripDangerousKeys(rawMediaBlobs);
+    const globalSettings = payload.globalSettings ? stripDangerousKeys(payload.globalSettings) : null;
 
     return {
       valid: true,
@@ -2589,7 +3289,7 @@
         siteConfigs,
         domainThemes,
         mediaBlobs,
-        globalSettings: payload.globalSettings || null
+        globalSettings
       }
     };
   }
@@ -2599,6 +3299,7 @@
     if (!validation.valid) throw new Error(validation.error);
 
     const mode = options.mode === "replace" ? "replace" : "merge";
+    const maxBlobBytes = clampFinite(options.maxMediaSizeBytes, DEFAULT_MAX_MEDIA_BYTES, 1);
 
     return withStorageLock(async () => {
       const summary = validation.summary;
@@ -2613,8 +3314,9 @@
         }
       }
 
-      if (summary.globalSettings && typeof summary.globalSettings === "object") {
-        await storageArea.set({ globalSettings: summary.globalSettings });
+      const sanitizedGlobalSettings = sanitizeImportedGlobalSettings(summary.globalSettings);
+      if (sanitizedGlobalSettings) {
+        await storageArea.set({ globalSettings: sanitizedGlobalSettings });
       }
 
       let themesImported = 0;
@@ -2637,18 +3339,52 @@
       if (summary.mediaBlobs && summary.mediaBlobs.length > 0 && typeof indexedDB !== "undefined") {
         const db = await openExtensionMediaDB();
         for (const mb of summary.mediaBlobs) {
-          if (!mb || !mb.id || !mb.base64Data) continue;
+          if (
+            !mb ||
+            typeof mb !== "object" ||
+            typeof mb.id !== "string" ||
+            !mb.id.trim() ||
+            mb.id.trim().length > 160 ||
+            mb.id.startsWith("preset_") ||
+            DANGEROUS_KEYS.has(mb.id) ||
+            typeof mb.base64Data !== "string" ||
+            !mb.base64Data.length
+          ) {
+            continue;
+          }
+          const rawMime = typeof mb.mimeType === "string"
+            ? mb.mimeType.split(";")[0].trim().toLowerCase()
+            : "";
+          const isImg = SUPPORTED_IMAGE_MIMES.has(rawMime);
+          const isVid = SUPPORTED_VIDEO_MIMES.has(rawMime);
+          if (!isImg && !isVid) continue;
+
+          // Pre-decode bound check to avoid allocating huge buffers
+          if (Math.floor((mb.base64Data.length * 3) / 4) > maxBlobBytes + 4) continue;
+
           try {
             const rawBytes = base64ToUint8Slice(mb.base64Data);
-            const blob = new Blob([rawBytes], { type: mb.mimeType || "application/octet-stream" });
+            if (rawBytes.length === 0 || rawBytes.length > maxBlobBytes) continue;
+            let blob = new Blob([rawBytes], { type: rawMime });
+            if (rawMime === "image/svg+xml") {
+              blob = await sanitizeSvgBlob(blob);
+              if (blob.size > maxBlobBytes) continue;
+            }
+            const duration = Number(mb.duration);
+            const videoTrackDuration = Number(mb.videoTrackDuration);
+            const audioTrackDuration = Number(mb.audioTrackDuration);
             const record = {
-              id: mb.id,
-              name: mb.name || "imported-media",
-              mimeType: mb.mimeType,
-              mediaType: mb.mediaType || "image",
+              id: mb.id.trim(),
+              name: typeof mb.name === "string" && mb.name.trim() ? mb.name.trim() : "imported-media",
+              mimeType: rawMime,
+              mediaType: isVid ? "video" : "image",
               size: blob.size,
-              width: mb.width || 0,
-              height: mb.height || 0,
+              width: clampFinite(mb.width, 0, 0),
+              height: clampFinite(mb.height, 0, 0),
+              duration: Number.isFinite(duration) && duration > 0 ? duration : null,
+              videoTrackDuration: Number.isFinite(videoTrackDuration) && videoTrackDuration > 0 ? videoTrackDuration : null,
+              audioTrackDuration: Number.isFinite(audioTrackDuration) && audioTrackDuration > 0 ? audioTrackDuration : null,
+              isAnimated: Boolean(mb.isAnimated),
               createdAt: Date.now(),
               blob
             };
@@ -2694,10 +3430,17 @@
         try {
           const db = await openExtensionMediaDB();
           await new Promise((resolve, reject) => {
-            const tx = db.transaction(MEDIA_STORE, "readwrite");
+            let tx;
+            try {
+              tx = db.transaction(MEDIA_STORE, "readwrite");
+            } catch (err) {
+              dbInstancePromise = null;
+              return reject(err);
+            }
             tx.objectStore(MEDIA_STORE).clear();
             tx.oncomplete = () => resolve();
-            tx.onerror = () => reject(tx.error);
+            tx.onerror = () => reject(tx.error || new Error("IndexedDB clear failed."));
+            tx.onabort = () => reject(tx.error || new Error("IndexedDB clear aborted."));
           });
         } catch (_) {}
       }
@@ -2766,6 +3509,7 @@
     BUILTIN_PRESETS,
     SUPPORTED_IMAGE_MIMES,
     SUPPORTED_VIDEO_MIMES,
+    stripDangerousKeys,
     openExtensionMediaDB,
     isAnimatedGif,
     sanitizeCssStyleText,
