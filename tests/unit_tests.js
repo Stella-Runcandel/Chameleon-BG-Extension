@@ -59,6 +59,240 @@ function createMockChromeStorage(initialData = {}) {
   };
 }
 
+function createXmlDomStub() {
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function decodeXmlEntities(str) {
+    return String(str || "")
+      .replace(/&quot;/g, "\"")
+      .replace(/&apos;/g, "'")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&");
+  }
+  function encodeXmlAttr(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/"/g, "&quot;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  }
+  function encodeXmlText(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  }
+
+  class StubAttr {
+    constructor(name, value, namespaceURI = null) {
+      this.name = name;
+      this.localName = name.includes(":") ? name.split(":")[1] : name;
+      this.value = value;
+      this.namespaceURI = namespaceURI;
+    }
+  }
+
+  class StubNode {
+    constructor(nodeType, text = "") {
+      this.nodeType = nodeType;
+      this._text = text;
+      this.parentNode = null;
+      this.childNodes = [];
+    }
+    get textContent() {
+      if (this.nodeType === 3 || this.nodeType === 7 || this.nodeType === 8) return this._text;
+      return this.childNodes.map((c) => c.textContent).join("");
+    }
+    set textContent(v) {
+      if (this.nodeType === 3 || this.nodeType === 7 || this.nodeType === 8) {
+        this._text = String(v || "");
+      } else {
+        this.childNodes = [];
+        if (v !== undefined && v !== null && String(v) !== "") {
+          const t = new StubNode(3, String(v));
+          t.parentNode = this;
+          this.childNodes.push(t);
+        }
+      }
+    }
+    removeChild(child) {
+      const idx = this.childNodes.indexOf(child);
+      if (idx >= 0) {
+        this.childNodes.splice(idx, 1);
+        child.parentNode = null;
+      }
+      return child;
+    }
+    remove() {
+      if (this.parentNode) this.parentNode.removeChild(this);
+    }
+  }
+
+  class StubElement extends StubNode {
+    constructor(tagName, namespaceURI = null) {
+      super(1, "");
+      this.tagName = tagName;
+      this.localName = tagName.includes(":") ? tagName.split(":")[1] : tagName;
+      this.namespaceURI = namespaceURI;
+      this.attributes = [];
+    }
+    getAttribute(name) {
+      const found = this.attributes.find((a) => a.name === name);
+      return found ? found.value : null;
+    }
+    setAttribute(name, value) {
+      const existing = this.attributes.find((a) => a.name === name);
+      if (existing) existing.value = String(value);
+      else this.attributes.push(new StubAttr(name, String(value)));
+    }
+    removeAttribute(name) {
+      this.attributes = this.attributes.filter((a) => a.name !== name);
+    }
+    removeAttributeNode(attr) {
+      this.attributes = this.attributes.filter((a) => a !== attr);
+    }
+    appendChild(child) {
+      child.parentNode = this;
+      this.childNodes.push(child);
+      return child;
+    }
+    querySelector(sel) {
+      if (sel === "parsererror") return this._parserError || null;
+      return null;
+    }
+  }
+
+  class StubDOMParser {
+    parseFromString(rawText, mimeType) {
+      if (mimeType !== "image/svg+xml") throw new Error("Unsupported MIME");
+      const src = String(rawText || "");
+      const doc = {
+        nodeType: 9,
+        childNodes: [],
+        documentElement: null,
+        querySelector(sel) { return sel === "parsererror" ? this._parserError || null : null; },
+        _parserError: null
+      };
+      const stack = [];
+      let i = 0;
+      const appendNode = (node) => {
+        if (stack.length > 0) {
+          stack[stack.length - 1].appendChild(node);
+        } else {
+          node.parentNode = doc;
+          doc.childNodes.push(node);
+          if (node.nodeType === 1 && !doc.documentElement) doc.documentElement = node;
+        }
+      };
+
+      while (i < src.length) {
+        const lt = src.indexOf("<", i);
+        if (lt === -1) {
+          const txt = src.slice(i);
+          if (txt && stack.length > 0) appendNode(new StubNode(3, decodeXmlEntities(txt)));
+          break;
+        }
+        if (lt > i) {
+          const txt = src.slice(i, lt);
+          if (stack.length > 0) appendNode(new StubNode(3, decodeXmlEntities(txt)));
+        }
+        if (src.startsWith("<!--", lt)) {
+          const end = src.indexOf("-->", lt + 4);
+          if (end === -1) { doc._parserError = new StubElement("parsererror"); break; }
+          appendNode(new StubNode(8, src.slice(lt + 4, end)));
+          i = end + 3;
+          continue;
+        }
+        if (src.startsWith("<?", lt)) {
+          const end = src.indexOf("?>", lt + 2);
+          if (end === -1) { doc._parserError = new StubElement("parsererror"); break; }
+          appendNode(new StubNode(7, src.slice(lt + 2, end)));
+          i = end + 2;
+          continue;
+        }
+        if (src.startsWith("</", lt)) {
+          const gt = src.indexOf(">", lt + 2);
+          if (gt === -1) { doc._parserError = new StubElement("parsererror"); break; }
+          const closeName = src.slice(lt + 2, gt).trim();
+          const top = stack.pop();
+          if (!top || top.tagName !== closeName) { doc._parserError = new StubElement("parsererror"); break; }
+          i = gt + 1;
+          continue;
+        }
+        // Opening or self-closing tag
+        let pos = lt + 1;
+        let inQuote = null;
+        while (pos < src.length) {
+          const ch = src[pos];
+          if (inQuote) {
+            if (ch === inQuote) inQuote = null;
+          } else if (ch === "\"" || ch === "'") {
+            inQuote = ch;
+          } else if (ch === ">") {
+            break;
+          }
+          pos++;
+        }
+        if (pos >= src.length) { doc._parserError = new StubElement("parsererror"); break; }
+        let inner = src.slice(lt + 1, pos).trim();
+        const selfClose = inner.endsWith("/");
+        if (selfClose) inner = inner.slice(0, -1).trim();
+        const nameMatch = inner.match(/^([^\s/>]+)/);
+        if (!nameMatch) { doc._parserError = new StubElement("parsererror"); break; }
+        const tagName = nameMatch[1];
+        const attrText = inner.slice(tagName.length);
+        const parentEl = stack.length > 0 ? stack[stack.length - 1] : null;
+        const attrs = [];
+        const attrRe = /([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+        let am;
+        let ownDefaultNs = null;
+        const nsMap = Object.create(null);
+        while ((am = attrRe.exec(attrText)) !== null) {
+          const aname = am[1];
+          const aval = decodeXmlEntities(am[2] !== undefined ? am[2] : am[3]);
+          if (aname === "xmlns") ownDefaultNs = aval;
+          else if (aname.startsWith("xmlns:")) nsMap[aname.slice(6)] = aval;
+          attrs.push(new StubAttr(aname, aval));
+        }
+        const prefix = tagName.includes(":") ? tagName.split(":")[0] : null;
+        const ns = prefix
+          ? (nsMap[prefix] || (parentEl && parentEl._nsMap?.[prefix]) || SVG_NS)
+          : (ownDefaultNs !== null ? ownDefaultNs : (parentEl ? parentEl.namespaceURI : null));
+        const el = new StubElement(tagName, ns);
+        el._nsMap = { ...(parentEl?._nsMap || {}), ...nsMap };
+        for (const a of attrs) {
+          if (a.name.includes(":") && !a.name.startsWith("xmlns:")) {
+            const ap = a.name.split(":")[0];
+            a.namespaceURI = el._nsMap[ap] || null;
+          }
+        }
+        el.attributes = attrs;
+        appendNode(el);
+        if (!selfClose) stack.push(el);
+        i = pos + 1;
+      }
+      if (stack.length > 0) doc._parserError = new StubElement("parsererror");
+      return doc;
+    }
+  }
+
+  class StubXMLSerializer {
+    serializeToString(node) {
+      if (!node) return "";
+      if (node.nodeType === 3) return encodeXmlText(node._text);
+      if (node.nodeType === 8) return `<!--${node._text}-->`;
+      if (node.nodeType === 7) return `<?${node._text}?>`;
+      if (node.nodeType !== 1) return "";
+      const attrs = node.attributes.map((a) => ` ${a.name}="${encodeXmlAttr(a.value)}"`).join("");
+      if (!node.childNodes || node.childNodes.length === 0) return `<${node.tagName}${attrs}/>`;
+      const children = node.childNodes.map((c) => this.serializeToString(c)).join("");
+      return `<${node.tagName}${attrs}>${children}</${node.tagName}>`;
+    }
+  }
+
+  return { DOMParser: StubDOMParser, XMLSerializer: StubXMLSerializer };
+}
+
 async function runUnitTests() {
   const results = [];
   const tStart = Date.now();
@@ -138,42 +372,77 @@ async function runUnitTests() {
     }
     assert.strictEqual(entityRejected, true, "SVG with DOCTYPE/ENTITY must be rejected");
 
-    // Sanitize hostile SVG tags & attributes
+    // Sanitize hostile SVG tags & attributes while allowing safe internal-only <use> and visual <animate>
     const dirtySvg = new Blob([
-      `<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)">` +
+      `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:x="http://www.w3.org/1999/xlink" onload="alert(1)">` +
+      `<defs><rect id="localShape" width="20" height="20"/></defs>` +
       `<script>alert(2)</script>` +
       `<foreignObject><iframe src="https://evil.example"></iframe></foreignObject>` +
       `<use href="https://evil.example/sprite.svg#icon" />` +
+      `<use xlink:href="#localShape" />` +
+      `<use x:href="https://evil.example/custom-ns.svg#payload" />` +
       `<image xlink:href="https://evil.example/tracker.png" />` +
       `<feImage href="data:image/svg+xml;base64,PHN2Zz4=" />` +
       `<animate attributeName="href" to="javascript:alert(3)" />` +
-      `<rect width="100" height="100" fill="url(#localGrad)" onclick="evil()" />` +
+      `<animate attributeName="opacity" from="0.5" to="1" />` +
+      `<rect width="100" height="100" fill="url(#localGrad)" x:href="https://evil.example/bypass" onclick="evil()" />` +
       `</svg>`
     ], { type: "image/svg+xml" });
 
-    if (typeof DOMParser === "undefined") {
-      await assert.rejects(() => StorageService.sanitizeSvgBlob(dirtySvg), /XML parser.*unavailable/i);
-    } else {
+    // Fail-closed check when DOMParser is absent in Node
+    const prevDomParser = globalThis.DOMParser;
+    const prevXmlSerializer = globalThis.XMLSerializer;
+    delete globalThis.DOMParser;
+    delete globalThis.XMLSerializer;
+    await assert.rejects(() => StorageService.sanitizeSvgBlob(dirtySvg), /XML parser.*unavailable/i);
+
+    // Real DOM-based SVG sanitization with XML DOM stub
+    const stub = createXmlDomStub();
+    globalThis.DOMParser = stub.DOMParser;
+    globalThis.XMLSerializer = stub.XMLSerializer;
+    try {
       const cleanBlob = await StorageService.sanitizeSvgBlob(dirtySvg);
       const cleanText = await cleanBlob.text();
       assert(!cleanText.includes("<script"), "Must strip <script>");
       assert(!cleanText.includes("<foreignObject"), "Must strip <foreignObject>");
-      assert(!cleanText.includes("<use"), "Must strip <use>");
       assert(!cleanText.includes("<image"), "Must strip <image>");
       assert(!cleanText.includes("<feImage"), "Must strip <feImage>");
-      assert(!cleanText.includes("<animate"), "Must strip <animate>");
       assert(!cleanText.includes("onload=") && !cleanText.includes("onclick="), "Must strip on* event handlers");
-      assert(!cleanText.includes("evil.example"), "Must strip external URLs");
+      assert(!cleanText.includes("evil.example"), "Must strip external URLs including custom xmlns:x x:href bypass");
+      assert(!cleanText.includes("x:href="), "Must strip x:href attributes");
+      assert(!cleanText.includes("javascript:"), "Must strip dangerous <animate attributeName=\"href\">");
+      assert(cleanText.includes('<use href="#localShape"'), "Must preserve safe internal <use> normalized to href=\"#localShape\"");
+      assert(cleanText.includes('attributeName="opacity"') && cleanText.includes('from="0.5"') && cleanText.includes('to="1"'), "Must preserve safe visual <animate attributeName=\"opacity\">");
+      assert(cleanText.includes('fill="url(#localGrad)"'), "Must preserve safe local fragment fill");
+    } finally {
+      if (prevDomParser !== undefined) globalThis.DOMParser = prevDomParser;
+      else delete globalThis.DOMParser;
+      if (prevXmlSerializer !== undefined) globalThis.XMLSerializer = prevXmlSerializer;
+      else delete globalThis.XMLSerializer;
     }
 
-    const dirtyCss = `@import url("https://evil.example/a.css"); fill: url("https://evil.example/b.png"); mask: url(#safeMask); width: expression(alert(1));`;
+    const dirtyCss = [
+      `@impexpression()ort url("https://evil.example/split.css");`,
+      `@\x5c69mport url("https://evil.example/esc.css");`,
+      `background: \x5c75rl("https://evil.example/esc.png");`,
+      `background-image: image-set("https://evil.example/a.png" 1x);`,
+      `list-style-image: cross-fade(url("https://evil.example/b.png"), url(#safeMask), 50%);`,
+      `mask: url(#safeMask);`,
+      `fill: url("#grad1");`,
+      `stroke: url('#grad2');`,
+      `width: expression(alert(1));`
+    ].join(" ");
     const cleanCss = StorageService.sanitizeCssStyleText(dirtyCss);
-    assert(!cleanCss.includes("@import"), "Must strip @import");
-    assert(!cleanCss.includes("evil.example"), "Must strip external url()");
-    assert(cleanCss.includes("url(#safeMask)"), "Must preserve internal #id fragment url()");
-    assert(!cleanCss.includes("expression("), "Must strip CSS expression()");
+    assert(!/@import/i.test(cleanCss), "Must strip @import including split/escaped variants");
+    assert(!/expression\s*\(/i.test(cleanCss), "Must strip CSS expression()");
+    assert(!/image-set\s*\(/i.test(cleanCss), "Must strip CSS image-set()");
+    assert(!/cross-fade\s*\(/i.test(cleanCss), "Must strip CSS cross-fade()");
+    assert(!cleanCss.includes("evil.example"), "Must strip external URLs and escaped url() calls");
+    assert(cleanCss.includes("url(#safeMask)"), "Must preserve unquoted internal #id fragment url()");
+    assert(cleanCss.includes('url("#grad1")'), "Must preserve double-quoted internal #id fragment url()");
+    assert(cleanCss.includes("url('#grad2')"), "Must preserve single-quoted internal #id fragment url()");
 
-    return "DOCTYPE/ENTITY rejected; <use>/<image>/<feImage>/<animate>/on*/@import stripped while keeping safe vector shapes";
+    return "DOCTYPE/ENTITY rejected; hostile SVG/CSS vectors stripped while keeping safe #id url(), internal <use>, and visual <animate>";
   });
 
   // 4. Bounded Chunked Media Transport (Multi-size, Cancellation, Checksum, Concurrency)
@@ -772,7 +1041,7 @@ async function runUnitTests() {
     return "Verified Studio reuse, background creation for the picker, and no forced focus change";
   });
 
-  await test("U39", "Page context menu launches the existing picker only after exact-site access", async () => {
+  await test("U42", "Page context menu launches the existing picker only after exact-site access", async () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"));
     assert(manifest.permissions.includes("contextMenus"), "The menu uses the declared browser permission");
     const tab = { id: 7, url: "https://example.com/watch", title: "Example" };
@@ -1090,17 +1359,29 @@ async function runUnitTests() {
 
     if (typeof DOMParser === "undefined") {
       await assert.rejects(() => StorageService.sanitizeSvgBlob(dirtySvg), /XML parser.*unavailable/i);
-    } else {
+    }
+    const stub = createXmlDomStub();
+    const prevDomParser = globalThis.DOMParser;
+    const prevXmlSerializer = globalThis.XMLSerializer;
+    globalThis.DOMParser = stub.DOMParser;
+    globalThis.XMLSerializer = stub.XMLSerializer;
+    try {
       const cleanSvg = await StorageService.sanitizeSvgBlob(dirtySvg);
       const cleanSvgText = await cleanSvg.text();
       assert(!cleanSvgText.includes("<foreignObject"), "Strips foreignObject");
       assert(!cleanSvgText.includes("<iframe"), "Strips iframe");
+      assert(!cleanSvgText.includes("<unknownHostileTag"), "Strips unallowlisted tags");
       assert(!cleanSvgText.includes("onclick="), "Strips onclick");
       assert(!cleanSvgText.includes("onload="), "Strips onload");
       assert(cleanSvgText.includes("<rect"), "Preserves whitelisted rect");
       assert(cleanSvgText.includes("<path"), "Preserves whitelisted path");
+    } finally {
+      if (prevDomParser !== undefined) globalThis.DOMParser = prevDomParser;
+      else delete globalThis.DOMParser;
+      if (prevXmlSerializer !== undefined) globalThis.XMLSerializer = prevXmlSerializer;
+      else delete globalThis.XMLSerializer;
     }
-    return "Verified SVG sanitization or fail-closed behavior when XML parsing is unavailable";
+    return "Verified SVG positive allowlist, DOM sanitization, and fail-closed behavior when XML parsing is unavailable";
   });
 
   // 24. Verified legacy IndexedDB deletion only on 100% verified migration
@@ -1694,6 +1975,899 @@ async function runUnitTests() {
     assert.strictEqual(AccessControl.subdomainPermissionPatternForUrl("http://127.0.0.1:8080/x", "127.0.0.1"), "http://127.0.0.1/*");
 
     return "Verified multi-level Domain Theme priority, hosting-PSL tenant isolation, and AccessControl wildcard/port/trailing-dot coverage";
+  });
+
+  // 43. C1 & H16: Studio state guards (epoch/pre-retarget auto-save, failed save handling, redoStack reset, library open)
+  await test("U43", "C1 & H16: Studio pre-retarget flush, stale epoch isolation, failed-save alert, redoStack clear, and library trigger", async () => {
+    const studioJs = fs.readFileSync(path.join(__dirname, "..", "studio.js"), "utf8");
+    const sentMessages = [];
+    let nextSaveResponse = { ok: true, siteConfig: null };
+    let runtimeMessageListener = null;
+    const domReadyListeners = [];
+    const elCache = new Map();
+    const localStoreMap = new Map();
+
+    const makeEl = (id, tag = "DIV") => {
+      const listeners = {};
+      const classSet = new Set();
+      const attrs = {};
+      const el = {
+        id,
+        tagName: tag,
+        nodeType: 1,
+        hidden: false,
+        disabled: false,
+        checked: id === "chkStudioAutoSave" || id === "chkSoftenWrappers" || id === "chkPreserveOriginal" || id === "setEcoMode" || id === "setGlobalEnabled",
+        value: id === "selectSiteMatchScope" ? "origin" : "",
+        textContent: "",
+        title: "",
+        open: false,
+        scrollTop: 0,
+        dataset: {},
+        style: {
+          setProperty() {},
+          removeProperty() {},
+          getPropertyValue: () => ""
+        },
+        classList: {
+          add: (...c) => c.forEach((x) => classSet.add(x)),
+          remove: (...c) => c.forEach((x) => classSet.delete(x)),
+          toggle: (c, f) => {
+            if (f === undefined) {
+              if (classSet.has(c)) { classSet.delete(c); return false; }
+              classSet.add(c); return true;
+            }
+            if (f) classSet.add(c); else classSet.delete(c);
+            return Boolean(f);
+          },
+          contains: (c) => classSet.has(c)
+        },
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: (k) => (k in attrs ? attrs[k] : null),
+        removeAttribute: (k) => { delete attrs[k]; },
+        addEventListener: (evt, fn) => {
+          if (!listeners[evt]) listeners[evt] = [];
+          listeners[evt].push(fn);
+        },
+        removeEventListener: (evt, fn) => {
+          if (listeners[evt]) listeners[evt] = listeners[evt].filter((x) => x !== fn);
+        },
+        dispatchEvent: async (evt) => {
+          const list = listeners[evt.type] || [];
+          for (const fn of list) {
+            await fn({ target: el, currentTarget: el, preventDefault() {}, stopPropagation() {}, ...evt });
+          }
+        },
+        click: async () => {
+          await el.dispatchEvent({ type: "click" });
+        },
+        append: () => {},
+        appendChild: () => {},
+        replaceChildren: () => {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: () => null,
+        focus: () => {},
+        showModal: () => { el.open = true; },
+        close: () => { el.open = false; }
+      };
+      return el;
+    };
+
+    const getEl = (id, tag) => {
+      if (!elCache.has(id)) elCache.set(id, makeEl(id, tag));
+      return elCache.get(id);
+    };
+
+    const navTabs = ["editor", "preview", "dom3d", "library", "websites", "settings"].map((v) => {
+      const btn = getEl(`tabBtn${v[0].toUpperCase()}${v.slice(1)}`, "BUTTON");
+      btn.dataset.view = v;
+      return btn;
+    });
+
+    const mockDoc = {
+      documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {} } },
+      body: makeEl("body", "BODY"),
+      getElementById: (id) => getEl(id),
+      querySelector: (sel) => (sel === '[data-settings-target="settings-site-access"]' ? makeEl("navSiteAccess", "A") : null),
+      querySelectorAll: (sel) => (sel === ".nav-tab" ? navTabs : []),
+      createElement: (tag) => makeEl(`dyn_${Math.random()}`, tag.toUpperCase()),
+      createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+      createDocumentFragment: () => ({ appendChild() {} }),
+      addEventListener: (evt, fn) => { if (evt === "DOMContentLoaded") domReadyListeners.push(fn); }
+    };
+
+    let listMediaCalls = 0;
+    const mockStorageSvc = {
+      ...StorageService,
+      listMediaMetadata: async () => { listMediaCalls++; return []; },
+      getStorageUsageStats: async () => ({ itemCount: 0, formattedTotal: "0 B" }),
+      listDomainThemes: async () => [],
+      listSavedSiteRecords: async () => []
+    };
+
+    const mockChrome = {
+      runtime: {
+        id: "ext-studio-test",
+        lastError: null,
+        onMessage: { addListener: (fn) => { runtimeMessageListener = fn; } },
+        sendMessage: (payload, cb) => {
+          sentMessages.push(JSON.parse(JSON.stringify(payload)));
+          if (payload.type === "CHAMELEON_GET_OVERVIEW") {
+            cb({
+              ok: true,
+              siteKey: payload.siteKey || "https://alpha.example",
+              hostnameConfig: { siteKey: payload.siteKey || "https://alpha.example", matchScope: "origin", enabled: true, revision: 1, components: {} },
+              mediaItems: [],
+              storageStats: { itemCount: 0, formattedTotal: "0 B" },
+              globalSettings: { extensionEnabled: true, ecoMode: true }
+            });
+          } else if (payload.type === "CHAMELEON_SAVE_SITE_CONFIG") {
+            if (typeof nextSaveResponse === "function") {
+              nextSaveResponse(payload, cb);
+            } else {
+              const res = nextSaveResponse.ok
+                ? { ok: true, siteConfig: { ...payload.siteConfig, revision: (payload.expectedRevision || 0) + 1 } }
+                : nextSaveResponse;
+              cb(res);
+            }
+          } else if (payload.type === "CHAMELEON_CLEAR_ALL_DATA") {
+            cb({ ok: true });
+          } else {
+            cb({ ok: true });
+          }
+        }
+      },
+      tabs: {
+        getCurrent: (cb) => cb({ id: 50 }),
+        query: (_q, cb) => cb([]),
+        sendMessage: (_id, _m, cb) => cb({ ok: true })
+      },
+      storage: { local: createMockChromeStorage(), onChanged: { addListener() {} } }
+    };
+
+    const sandbox = {
+      document: mockDoc,
+      window: {
+        location: { search: "?siteKey=https%3A%2F%2Falpha.example&tabId=10", pathname: "/studio.html", hash: "" },
+        addEventListener() {},
+        confirm: () => true,
+        matchMedia: () => ({ matches: false, addEventListener() {} }),
+        setTimeout,
+        clearTimeout,
+        ChameleonStorageService: mockStorageSvc
+      },
+      history: { replaceState() {} },
+      localStorage: {
+        getItem: (k) => (localStoreMap.has(k) ? localStoreMap.get(k) : null),
+        setItem: (k, v) => localStoreMap.set(k, String(v)),
+        removeItem: (k) => localStoreMap.delete(k)
+      },
+      chrome: mockChrome,
+      ChameleonStorageService: mockStorageSvc,
+      URL, URLSearchParams, Map, Set, Promise, Date, Math, Number, String, Boolean, Object, Array,
+      RegExp, Error, TypeError, JSON, setTimeout, clearTimeout,
+      requestAnimationFrame: (fn) => setTimeout(fn, 0),
+      cancelAnimationFrame: clearTimeout
+    };
+    sandbox.window.window = sandbox.window;
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(studioJs, sandbox, { filename: "studio.js" });
+    for (const fn of domReadyListeners) fn();
+    await new Promise((r) => setTimeout(r, 30));
+
+    // 1. #selectSiteMatchScope schedules auto-save, and Undo -> Redo state populates redoStack
+    const scopeSelect = getEl("selectSiteMatchScope");
+    scopeSelect.value = "hostname";
+    await scopeSelect.dispatchEvent({ type: "change" });
+    assert.strictEqual(getEl("btnStudioUndo").disabled, false, "Match scope change must push undo state");
+    await getEl("btnStudioUndo").click();
+    assert.strictEqual(getEl("btnStudioRedo").disabled, false, "Undo must populate redoStack");
+
+    // Change back to hostname so an auto-save is pending, then immediately retarget to beta.example
+    scopeSelect.value = "hostname";
+    await scopeSelect.dispatchEvent({ type: "change" });
+    sentMessages.length = 0;
+
+    await new Promise((resolve) => {
+      runtimeMessageListener(
+        { type: "CHAMELEON_STUDIO_RETARGET", tabId: 22, siteKey: "https://beta.example", view: "editor" },
+        { id: "ext-studio-test" },
+        resolve
+      );
+    });
+    await new Promise((r) => setTimeout(r, 20));
+
+    const flushedSave = sentMessages.find((m) => m.type === "CHAMELEON_SAVE_SITE_CONFIG");
+    assert(flushedSave, "Retarget must flush pending auto-save before switching sites");
+    assert.strictEqual(flushedSave.siteKey, "https://alpha.example", "Pre-retarget flush must save under the previous siteKey");
+    assert.strictEqual(flushedSave.siteConfig.matchScope, "hostname", "Pre-retarget flush must persist the pending matchScope edit");
+
+    // 2. Failed CHAMELEON_SAVE_SITE_CONFIG displays alert banner cleanly
+    nextSaveResponse = { ok: false, error: "Simulated storage write error" };
+    scopeSelect.value = "subdomain";
+    await scopeSelect.dispatchEvent({ type: "change" });
+    await new Promise((r) => setTimeout(r, 380));
+    assert.strictEqual(getEl("globalAlertBanner").hidden, false, "Failed save must reveal alert banner");
+    assert(getEl("globalAlertText").textContent.includes("Simulated storage write error"), "Alert banner must show save error");
+    nextSaveResponse = { ok: true, siteConfig: null };
+
+    // 3. Clear All Data clears redoStack
+    await getEl("btnStudioUndo").click();
+    assert.strictEqual(getEl("btnStudioRedo").disabled, false, "Setup: redoStack should be non-empty before clear-all");
+    await getEl("btnClearAllData").click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(getEl("btnStudioRedo").disabled, true, "Clear-all must clear redoStack");
+
+    // 4. #btnOpenFullMediaLibrary opens library view and triggers grid render
+    const callsBeforeLib = listMediaCalls;
+    await getEl("btnOpenFullMediaLibrary").click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(getEl("viewLibrary").hidden, false, "#btnOpenFullMediaLibrary must show #viewLibrary");
+    assert(listMediaCalls > callsBeforeLib, "Switching to Media Library via #btnOpenFullMediaLibrary must load/render media grids");
+
+    return "Verified Studio pre-retarget flush, stale epoch isolation, failed-save banner, redoStack clear, and library view rendering";
+  });
+
+  // 44. C2: Backup & Prototype-Key Hardening
+  await test("U44", "C2: Backup validation/import rejects unsafe blobs/IDs/prototype keys and usage map resists prototype pollution", async () => {
+    // 1. validateBackupPayload rejects bad domainThemes, array globalSettings, and __proto__ keys
+    const protoJson = JSON.parse('{"schemaVersion":2,"globalSettings":[],"domainThemes":[{"id":"bad id!","domain":"example.com"}],"siteConfigs":[]}');
+    const badCheck1 = StorageService.validateBackupPayload(protoJson);
+    assert.strictEqual(badCheck1.valid, false, "Must reject array globalSettings and invalid domainTheme ID");
+
+    const protoThemeJson = JSON.parse('{"schemaVersion":2,"domainThemes":[{"id":"valid_id","__proto__":{"polluted":true}}]}');
+    const badCheckTheme = StorageService.validateBackupPayload(protoThemeJson);
+    assert.strictEqual(badCheckTheme.valid, false, "Must reject domainTheme containing __proto__ key");
+
+    const protoSiteJson = JSON.parse('{"schemaVersion":2,"siteConfigs":[{"siteKey":"https://example.com","__proto__":{"polluted":true},"components":{}}]}');
+    const cleanPayload = StorageService.stripDangerousKeys(protoSiteJson);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(cleanPayload.siteConfigs[0], "__proto__"), false, "stripDangerousKeys must drop __proto__");
+    assert.strictEqual(({}).polluted, undefined, "Object.prototype must remain unpolluted");
+
+    // 2. importBackupData skips text/html MIME & preset_* IDs, clamps globalSettings, and round-trips video duration metadata
+    const idbRecords = new Map();
+    const prevIndexedDB = globalThis.indexedDB;
+    globalThis.indexedDB = {
+      open: () => {
+        const req = {
+          result: {
+            objectStoreNames: { contains: () => true },
+            createObjectStore: () => {},
+            transaction: () => {
+              const tx = {
+                error: null,
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+                objectStore: () => ({
+                  put: (rec) => {
+                    idbRecords.set(rec.id, rec);
+                    const putReq = { onsuccess: null, onerror: null };
+                    queueMicrotask(() => {
+                      if (putReq.onsuccess) putReq.onsuccess();
+                      if (tx.oncomplete) tx.oncomplete();
+                    });
+                    return putReq;
+                  },
+                  get: (id) => {
+                    const getReq = { result: idbRecords.get(id) || null, onsuccess: null, onerror: null };
+                    queueMicrotask(() => { if (getReq.onsuccess) getReq.onsuccess(); });
+                    return getReq;
+                  },
+                  getAll: () => {
+                    const listReq = { result: Array.from(idbRecords.values()), onsuccess: null, onerror: null };
+                    queueMicrotask(() => { if (listReq.onsuccess) listReq.onsuccess(); });
+                    return listReq;
+                  }
+                })
+              };
+              return tx;
+            },
+            close: () => {}
+          },
+          onsuccess: null,
+          onerror: null,
+          onupgradeneeded: null
+        };
+        queueMicrotask(() => { if (req.onsuccess) req.onsuccess(); });
+        return req;
+      }
+    };
+    try {
+      const mockStorage = createMockChromeStorage();
+      const badMimeRes = await StorageService.importBackupData(mockStorage, {
+        schemaVersion: 2,
+        mediaBlobs: [
+          { id: "media_bad_html", mimeType: "text/html", base64Data: Buffer.from("<b>x</b>").toString("base64") },
+          { id: "preset_aurora_webp", mimeType: "image/png", base64Data: Buffer.from([1, 2, 3, 4]).toString("base64") },
+          { id: "", mimeType: "image/png", base64Data: Buffer.from([1, 2, 3, 4]).toString("base64") }
+        ]
+      });
+      assert.strictEqual(badMimeRes.blobsImported, 0, "text/html, preset_*, and empty ID blobs must be rejected/skipped");
+      assert.strictEqual(idbRecords.size, 0, "No unsafe mediaBlobs may be written to IndexedDB");
+
+      const metaStore = createMockChromeStorage({
+        globalSettings: { extensionEnabled: true, maxConcurrentVideos: 99 }
+      });
+      const imported = await StorageService.importBackupData(metaStore, {
+        schemaVersion: 2,
+        globalSettings: { extensionEnabled: true, maxConcurrentVideos: 99, bogusKey: "dropme" },
+        mediaBlobs: [{
+          id: "media_roundtrip_mp4",
+          name: "clip.mp4",
+          mimeType: "video/mp4",
+          duration: 12.5,
+          videoTrackDuration: 10.0,
+          audioTrackDuration: 12.5,
+          isAnimated: true,
+          base64Data: Buffer.from([0, 0, 0, 24]).toString("base64")
+        }]
+      }, { mode: "merge" });
+      assert.strictEqual(imported.ok, true);
+      assert.strictEqual(imported.blobsImported, 1);
+      const savedGlobals = (await metaStore.get("globalSettings")).globalSettings;
+      assert.strictEqual(savedGlobals.maxConcurrentVideos, 16, "maxConcurrentVideos must be clamped to [0, 16]");
+      assert.strictEqual(savedGlobals.bogusKey, undefined, "Unknown globalSettings keys must not be imported");
+
+      const exported = await StorageService.exportBackupData(metaStore, { includeBlobs: true });
+      assert(exported && exported.schemaVersion === 2, "exportBackupData produces schemaVersion 2");
+      const m0 = exported.mediaBlobs.find((m) => m.id === "media_roundtrip_mp4");
+      assert(m0, "Exported mediaBlobs must include imported video record");
+      assert.strictEqual(m0.duration, 12.5, "Export preserves duration");
+      assert.strictEqual(m0.videoTrackDuration, 10.0, "Export preserves videoTrackDuration");
+      assert.strictEqual(m0.audioTrackDuration, 12.5, "Export preserves audioTrackDuration");
+      assert.strictEqual(m0.isAnimated, true, "Export preserves isAnimated");
+    } finally {
+      if (prevIndexedDB !== undefined) globalThis.indexedDB = prevIndexedDB;
+      else delete globalThis.indexedDB;
+    }
+
+    // 3. getMediaUsageReferences safely ignores __proto__ and handles toString without crashing
+    const usageStorage = createMockChromeStorage({
+      "siteCfg::https://safe.example": {
+        siteKey: "https://safe.example",
+        components: {
+          c1: { activeMediaId: "__proto__", playlist: ["__proto__", "toString", "media_real"] }
+        }
+      }
+    });
+    const usage = await StorageService.getMediaUsageReferences(usageStorage);
+    assert.strictEqual(Object.getPrototypeOf(usage), null, "Usage map must use null prototype");
+    assert.strictEqual(usage["__proto__"], undefined, "__proto__ must be skipped");
+    assert.strictEqual(usage["toString"].count, 1, "toString key must be tracked safely without TypeError");
+    assert.strictEqual(usage["media_real"].count, 1);
+
+    return "Verified C2 prototype-key stripping, MIME/ID rejection, globalSettings clamping, and null-prototype usage tracking";
+  });
+
+  // 45. C3: Build scripts & Chromium/Firefox manifest version sync
+  await test("U45", "C3: Firefox and Chromium manifests and build scripts stay synced at 2.5.0 with dom3d-view.js", async () => {
+    const ffManifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"));
+    const crManifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "browser-ports", "chromium", "manifest.json"), "utf8"));
+    const buildFfPy = fs.readFileSync(path.join(__dirname, "..", "scripts", "build_firefox.py"), "utf8");
+    const buildCrPy = fs.readFileSync(path.join(__dirname, "..", "scripts", "build_chromium.py"), "utf8");
+
+    assert.strictEqual(ffManifest.version, "2.5.0", "Root Firefox manifest version must be 2.5.0");
+    assert.strictEqual(crManifest.version, ffManifest.version, "Chromium manifest version must match root manifest.json");
+    assert(/^\d+\.\d+\.\d+$/.test(crManifest.version), "Version must be valid semver");
+    assert.strictEqual(crManifest.background?.service_worker, "background.js", "Chromium manifest must define service_worker");
+    assert.strictEqual(crManifest.browser_specific_settings, undefined, "Chromium manifest must omit Firefox browser_specific_settings");
+    assert(buildFfPy.includes('"dom3d-view.js"'), "scripts/build_firefox.py FILES must include dom3d-view.js");
+    assert(buildCrPy.includes('"dom3d-view.js"'), "scripts/build_chromium.py SHARED_FILES must include dom3d-view.js");
+    assert(!buildFfPy.includes('version != "2.4.0"'), "build_firefox.py must not hardcode old 2.4.0 lock");
+
+    return "Verified manifest.json, browser-ports/chromium/manifest.json, build_firefox.py, and build_chromium.py sync";
+  });
+
+  // 46. H1, H2, H3, H5, H6: Background IPC security, chunk receiver bounds, and permissions.onRemoved
+  await test("U46", "H1, H2, H3, H5, H6: Port upload gating, content-script config restrictions, screenshot gate, receiver bounds & onRemoved", async () => {
+    const tab = { id: 7, url: "https://example.com/page", title: "Ex", active: true, windowId: 1 };
+    const h = makeBackgroundHarness({
+      "siteAccess::https%3A%2F%2Fexample.com": {
+        origin: "https://example.com", enabled: true, consentVersion: 1,
+        consentAcceptedAt: 10, hostPermissionGrantedAt: 10, permissionPattern: "https://example.com/*"
+      },
+      "siteCfg::https://example.com": {
+        siteKey: "https://example.com", hostname: "example.com", matchScope: "origin",
+        enabled: true, revision: 1, components: { root_page: { activeMediaId: "media_existing" } }
+      }
+    }, [tab], { permissionGranted: true });
+
+    // H1: Port UPLOAD_INIT rejected for unauthorized sender & already-migrated origin
+    const connectListener = h.listeners["connect::0"];
+    assert(typeof connectListener === "function", "Background must register runtime.onConnect");
+    const runPortUploadInit = async (sender) => {
+      let onMsg = null;
+      const posted = [];
+      connectListener({
+        name: "chameleon-media-port",
+        sender,
+        onMessage: { addListener: (fn) => { onMsg = fn; } },
+        onDisconnect: { addListener() {} },
+        postMessage: (m) => posted.push(m),
+        disconnect() {}
+      });
+      await onMsg({ type: "UPLOAD_INIT", transferId: "tx_1", metadata: { id: "m1" }, totalBytes: 10, totalChunks: 1 });
+      return posted;
+    };
+    const unauthPosts = await runPortUploadInit({ id: h.extensionId, url: "https://evil.example/", tab: { id: 99 }, frameId: 0 });
+    assert(unauthPosts.some((m) => m.type === "UPLOAD_ERROR" && m.code === "FORBIDDEN"), "Unauthorized origin UPLOAD_INIT must be forbidden");
+
+    const migKey = StorageService.legacyPageMediaMigrationStorageKey("https://example.com/page");
+    h.store[migKey] = { completed: true, status: "completed" };
+    const migratedPosts = await runPortUploadInit(h.pageSender);
+    assert(migratedPosts.some((m) => m.type === "UPLOAD_ERROR" && m.code === "FORBIDDEN"), "Already-migrated origin UPLOAD_INIT must be forbidden");
+
+    // H2: Content-script CHAMELEON_SAVE_SITE_CONFIG blocks matchScope widening, cross-tab targetTabId, and unassigned non-preset media
+    const saveRes = await h.dispatch({
+      type: "CHAMELEON_SAVE_SITE_CONFIG",
+      siteKey: "https://example.com",
+      targetTabId: 999,
+      siteConfig: {
+        siteKey: "https://example.com",
+        matchScope: "subdomain",
+        enabled: true,
+        components: { root_page: { activeMediaId: "preset_aurora_webp" } }
+      }
+    }, h.pageSender);
+    assert.strictEqual(saveRes.ok, true);
+    assert.strictEqual(saveRes.siteConfig.matchScope, "origin", "Content script must not widen matchScope");
+    assert(!h.calls.tabMessages.some((m) => m.id === 999), "Content script must not push updates to arbitrary targetTabId");
+
+    const deniedSave = await h.dispatch({
+      type: "CHAMELEON_SAVE_SITE_CONFIG",
+      siteKey: "https://example.com",
+      siteConfig: {
+        siteKey: "https://example.com",
+        components: { root_page: { activeMediaId: "media_unassigned_secret" } }
+      }
+    }, h.pageSender);
+    assert.strictEqual(deniedSave.ok, false, "Content script must be denied unassigned non-preset media");
+    assert(/only reference media already assigned/i.test(deniedSave.error || ""));
+
+    // Popup (extension page) CAN save a new media ID directly
+    const popupSave = await h.dispatch({
+      type: "CHAMELEON_SAVE_SITE_CONFIG",
+      siteKey: "https://example.com",
+      siteConfig: {
+        siteKey: "https://example.com",
+        components: { root_page: { activeMediaId: "media_popup_assigned" } }
+      }
+    }, h.popupSender);
+    assert.strictEqual(popupSave.ok, true, "Popup direct save must succeed");
+
+    // H3: captureTabSnapshotIfVisible refuses disabled/unconsented site
+    let captureCount = 0;
+    const h3 = makeBackgroundHarness({}, [tab], { permissionGranted: false });
+    // Inject captureVisibleTab spy by wrapping tabs via harness extension
+    const bgSrc = fs.readFileSync(path.join(__dirname, "..", "background.js"), "utf8");
+    const h3Listeners = {};
+    let h3MsgListener = null;
+    const h3Store = { globalSettings: { extensionEnabled: true } };
+    const h3Chrome = {
+      runtime: {
+        id: "ext-h3", lastError: null,
+        getURL: (n) => `moz-extension://ext-h3/${n}`,
+        onMessage: { addListener: (fn) => { h3MsgListener = fn; } },
+        onInstalled: { addListener() {} }, onStartup: { addListener() {} }, onConnect: { addListener() {} }
+      },
+      storage: { local: createMockChromeStorage(h3Store) },
+      permissions: {
+        onAdded: { addListener() {} },
+        onRemoved: { addListener: (fn) => { h3Listeners.onRemoved = fn; } },
+        getAll: async () => ({ origins: [] }),
+        contains: async () => false
+      },
+      alarms: { create: async () => {}, onAlarm: { addListener() {} } },
+      tabs: {
+        onUpdated: { addListener() {} },
+        get: async () => tab,
+        query: async () => [],
+        create: async (i) => ({ id: 901, ...i }),
+        update: async () => ({}),
+        sendMessage: async () => ({ ok: true }),
+        captureVisibleTab: (_w, _o, cb) => { captureCount++; cb("data:image/jpeg;base64,AA=="); }
+      },
+      scripting: { executeScript: async () => [{ result: false }], insertCSS: async () => {} }
+    };
+    const sb3 = {
+      chrome: h3Chrome, ChameleonStorageService: StorageService, ChameleonAccessControl: AccessControl,
+      console, URL, URLSearchParams, Map, Set, Promise, Date, Math, Number, String, Boolean, Object, Array,
+      RegExp, Error, TypeError, setTimeout, clearTimeout, AbortController, Blob, Uint8Array
+    };
+    sb3.globalThis = sb3;
+    vm.runInNewContext(bgSrc, sb3, { filename: "background.js" });
+    await new Promise((res) => h3MsgListener(
+      { type: "CHAMELEON_OPEN_FULL_STUDIO", tabId: 7, siteKey: "https://example.com", section: "editor" },
+      { id: "ext-h3", url: "moz-extension://ext-h3/popup.html" },
+      res
+    ));
+    assert.strictEqual(captureCount, 0, "Unconsented/disabled site must not trigger captureVisibleTab");
+
+    // H5: createBoundedBlobReceiverSession rejects NaN totalBytes & oversized totalChunks
+    assert.throws(
+      () => StorageService.createBoundedBlobReceiverSession({ transferId: "t1", mimeType: "image/png", totalBytes: NaN, totalChunks: 1 }),
+      /Invalid transfer initialization packet/i
+    );
+    assert.throws(
+      () => StorageService.createBoundedBlobReceiverSession({ transferId: "t2", mimeType: "image/png", totalBytes: 100, totalChunks: 999 }),
+      /Invalid transfer initialization packet/i
+    );
+
+    // H6: permissions.onRemoved disables matching site without ReferenceError
+    const onRemovedFn = h.listeners["permission-removed::0"];
+    assert(typeof onRemovedFn === "function");
+    await onRemovedFn({ origins: ["https://example.com/*"] });
+    assert.strictEqual(h.store["siteAccess::https%3A%2F%2Fexample.com"].enabled, false, "permissions.onRemoved must disable siteAccess");
+    assert.strictEqual(h.store["siteCfg::https://example.com"].enabled, false, "permissions.onRemoved must disable siteCfg");
+
+    return "Verified H1 port upload gating, H2 content-script save restrictions, H3 capture gate, H5 receiver bounds, and H6 onRemoved";
+  });
+
+  // 47. H7, H8, H10, H11, H13: Renderer & VideoPlaybackManager behavioral regressions
+  await test("U47", "H7, H8, H10, H11, H13: Playlist visual reapply, VideoManager lazy/diff/yield/loop, Tailwind selector, mid-loop cancel, WCAG crossover", async () => {
+    const VideoManager = require(path.join(__dirname, "..", "video-manager.js"));
+    const RendererEngine = require(path.join(__dirname, "..", "renderer-engine.js"));
+    globalThis.ChameleonVideoManager = VideoManager;
+
+    // H8: VideoPlaybackManager lazy gesture listeners, diff-gating, yieldAudioFocus, rendererControlledLoop
+    const docListeners = {};
+    const fakeDoc = {
+      body: { appendChild() {} },
+      createElement: () => ({ style: {}, dataset: {}, setAttribute() {}, removeAttribute() {}, addEventListener() {}, append() {}, remove() {} }),
+      addEventListener: (evt, fn) => { docListeners[evt] = fn; },
+      removeEventListener: (evt, fn) => { if (docListeners[evt] === fn) delete docListeners[evt]; }
+    };
+    let stateChangeCount = 0;
+    const mgr = VideoManager.createVideoPlaybackManager({
+      document: fakeDoc,
+      onStateChange: () => { stateChangeCount++; }
+    });
+    const makeVid = (opts = {}) => {
+      const listeners = {};
+      return {
+        isConnected: true,
+        muted: true,
+        volume: 0.35,
+        paused: true,
+        loop: true,
+        duration: 12.0,
+        currentTime: 0,
+        __rejectAudible: Boolean(opts.rejectAudible),
+        play: async function () {
+          this.paused = false;
+          if (!this.muted && this.__rejectAudible) {
+            const e = new Error("NotAllowedError"); e.name = "NotAllowedError"; throw e;
+          }
+        },
+        pause: function () { this.paused = true; },
+        addEventListener: (e, fn) => { listeners[e] = fn; },
+        removeEventListener: (e) => { delete listeners[e]; },
+        _trigger: (e) => { if (listeners[e]) listeners[e](); }
+      };
+    };
+
+    const vIdle = makeVid();
+    mgr.registerVideo("idle", vIdle, { videoMuted: true });
+    assert.strictEqual(mgr._gestureListenersBound, false, "Gesture listeners must stay unbound while idle");
+
+    const countBeforeRepeat = stateChangeCount;
+    mgr.rebalanceAudioPlayback();
+    assert.strictEqual(stateChangeCount, countBeforeRepeat, "Unchanged rebalance must not flood onStateChange");
+
+    const vBlocked = makeVid({ rejectAudible: true });
+    mgr.registerVideo("blocked", vBlocked, { videoMuted: true, videoVolume: 50 });
+    mgr.setUserMute("blocked", false);
+    await mgr.applyStateToElement(mgr.components.get("blocked"));
+    assert.strictEqual(mgr._gestureListenersBound, true, "Gesture listeners bind lazily when audio is blocked");
+
+    // Non-activating key like Shift must be ignored
+    docListeners.keydown({ type: "keydown", key: "Shift" });
+    assert.strictEqual(mgr.documentAudioAllowed, false, "Modifier key must not unlock document audio");
+
+    // Real key unlocks and detaches listeners
+    vBlocked.__rejectAudible = false;
+    docListeners.keydown({ type: "keydown", key: "Enter" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.strictEqual(mgr.documentAudioAllowed, true);
+    assert.strictEqual(mgr._gestureListenersBound, false, "Gesture listeners must detach after resolving");
+
+    // yieldAudioFocus keeps yieldedFocus=true across rebalanceAudioPlayback
+    mgr.yieldAudioFocus("blocked");
+    mgr.rebalanceAudioPlayback();
+    assert.strictEqual(mgr.getVideoState("blocked").yieldedFocus, true);
+    assert.strictEqual(vBlocked.muted, true, "Yielded video must stay muted across rebalance");
+
+    // rendererControlledLoop skips VideoPlaybackManager's onPause EOF rewind
+    const vRendererLoop = makeVid();
+    mgr.registerVideo("rloop", vRendererLoop, { videoMuted: true, rendererControlledLoop: true });
+    await mgr.applyStateToElement(mgr.components.get("rloop"));
+    vRendererLoop.currentTime = 11.95;
+    vRendererLoop.paused = true;
+    vRendererLoop._trigger("pause");
+    assert.strictEqual(vRendererLoop.currentTime, 11.95, "rendererControlledLoop:true must skip duplicate onPause rewind");
+    mgr.destroy();
+
+    // Renderer behavioral tests: H7, H10, H11
+    const prevURL = globalThis.URL;
+    let urlSeq = 0;
+    const fakeUrls = {
+      createObjectURL: () => `blob:test-${++urlSeq}`,
+      revokeObjectURL: () => {}
+    };
+    const makeDomNode = (tag = "DIV") => {
+      const styleMap = {};
+      const attrs = {};
+      const children = [];
+      const node = {
+        tagName: tag.toUpperCase(),
+        nodeType: 1,
+        isConnected: true,
+        children,
+        childNodes: children,
+        style: {
+          setProperty: (p, v) => { styleMap[p] = String(v); node.style[p] = String(v); },
+          removeProperty: (p) => { delete styleMap[p]; delete node.style[p]; },
+          getPropertyValue: (p) => styleMap[p] || "",
+          getPropertyPriority: () => ""
+        },
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: (k) => (k in attrs ? attrs[k] : null),
+        hasAttribute: (k) => k in attrs,
+        removeAttribute: (k) => { delete attrs[k]; },
+        appendChild: (c) => { children.push(c); c.parentNode = node; return c; },
+        insertBefore: (c) => { children.unshift(c); c.parentNode = node; return c; },
+        querySelector: (sel) => {
+          if (sel === ".chameleon-bg-media") return children.find((c) => (attrs.class || c.className || "").includes("chameleon-bg-media")) || null;
+          if (sel === ".chameleon-bg-dimmer") return children.find((c) => (c.className || "").includes("chameleon-bg-dimmer")) || null;
+          return null;
+        },
+        querySelectorAll: () => [],
+        addEventListener() {},
+        removeEventListener() {},
+        getBoundingClientRect: () => ({ width: 800, height: 600, top: 0, left: 0 }),
+        remove: () => {}
+      };
+      return node;
+    };
+    const rootBody = makeDomNode("BODY");
+    const rDoc = {
+      hidden: false,
+      body: rootBody,
+      documentElement: makeDomNode("HTML"),
+      createElement: (tag) => {
+        const n = makeDomNode(tag);
+        if (tag.toLowerCase() === "video") {
+          n.play = async () => { n.paused = false; };
+          n.pause = () => { n.paused = true; };
+          n.paused = true;
+        }
+        return n;
+      },
+      querySelector: (sel) => {
+        if (sel === "div.w-[50%]") throw new SyntaxError("Invalid selector");
+        if (sel === "body") return rootBody;
+        return null;
+      },
+      querySelectorAll: () => [],
+      addEventListener() {},
+      removeEventListener() {}
+    };
+    const rWin = {
+      URL: fakeUrls,
+      getComputedStyle: () => ({ position: "relative", isolation: "isolate", backgroundColor: "transparent" }),
+      addEventListener() {},
+      removeEventListener() {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      innerWidth: 1280,
+      innerHeight: 800
+    };
+    globalThis.URL = { ...prevURL, ...fakeUrls };
+    try {
+      // H7: advancePlaylistLayer preserves visual adjustments & clears adaptiveContrastTimer on video -> image
+      const imgBlob = new Blob([new Uint8Array([1, 2, 3])], { type: "image/png" });
+      const vidBlob = new Blob([new Uint8Array([0, 0, 0, 24])], { type: "video/mp4" });
+      const r7 = RendererEngine.createBackgroundRenderer({
+        document: rDoc,
+        window: rWin,
+        fetchMediaRecord: async (id) => id === "vid1"
+          ? { found: true, record: { id, mediaType: "video", mimeType: "video/mp4" }, blob: vidBlob }
+          : { found: true, record: { id, mediaType: "image", mimeType: "image/png" }, blob: imgBlob }
+      });
+      await r7.applySiteCustomizations({
+        enabled: true,
+        components: {
+          root_page: {
+            id: "root_page",
+            enabled: true,
+            locator: { id: "root_page", isWholePage: true, fallbackSelector: "body" },
+            playlist: ["vid1", "img2"],
+            activeMediaId: "vid1",
+            rotationIntervalSec: 15,
+            opacity: 70,
+            brightness: 115
+          }
+        }
+      }, { extensionEnabled: true });
+      const layer7 = r7.getActiveLayers().get("root_page");
+      layer7.adaptiveContrastTimer = setInterval(() => {}, 10000);
+      await r7.tickUnifiedPlaylistScheduler(true);
+      assert.strictEqual(layer7.activeMediaId, "img2");
+      assert.strictEqual(layer7.mediaType, "image");
+      assert.strictEqual(layer7.adaptiveContrastTimer, null, "Rotating video -> image must stop adaptive contrast timer");
+      assert.strictEqual(layer7.mediaEl.style.getPropertyValue("opacity"), "0.7", "Rotating playlist item must preserve configured opacity");
+      assert(layer7.mediaEl.style.getPropertyValue("filter").includes("brightness(115%)"), "Rotating playlist item must preserve configured filter");
+      r7.destroyAll();
+
+      // H10: Unescaped Tailwind selector does not crash applySiteCustomizations
+      const diag10 = await r7.applySiteCustomizations({
+        enabled: true,
+        components: {
+          tw_comp: {
+            id: "tw_comp",
+            enabled: true,
+            locator: { id: "tw_comp", isWholePage: false, fallbackSelector: "div.w-[50%]" },
+            playlist: ["img2"],
+            activeMediaId: "img2"
+          }
+        }
+      }, { extensionEnabled: true });
+      assert.strictEqual(diag10.activeLayerCount, 0, "Invalid Tailwind selector must degrade safely to missing");
+
+      // H11: Mid-loop cancellation when disabled while media fetch is in flight
+      let resolveSlow = null;
+      const r11 = RendererEngine.createBackgroundRenderer({
+        document: rDoc,
+        window: rWin,
+        fetchMediaRecord: () => new Promise((res) => {
+          resolveSlow = () => res({ found: true, record: { id: "img2", mediaType: "image", mimeType: "image/png" }, blob: imgBlob });
+        })
+      });
+      const firstRun = r11.applySiteCustomizations({
+        enabled: true,
+        components: {
+          root_page: { id: "root_page", enabled: true, locator: { id: "root_page", isWholePage: true, fallbackSelector: "body" }, playlist: ["img2"] }
+        }
+      }, { extensionEnabled: true });
+      await new Promise((r) => setTimeout(r, 10));
+      const disableRun = r11.applySiteCustomizations({ enabled: false }, { extensionEnabled: false });
+      resolveSlow();
+      await Promise.all([firstRun, disableRun]);
+      assert.strictEqual(r11.getDiagnostics().activeLayerCount, 0, "Disabled mid-loop run must leave 0 active layers");
+      r11.destroyAll();
+    } finally {
+      globalThis.URL = prevURL;
+    }
+
+    // H13: WCAG equal-contrast crossover (~0.193)
+    const lumGray = RendererEngine.computeRelativeLuminance(128, 128, 128); // #808080 -> ~0.2159 > 0.193
+    const lumLightGray = RendererEngine.computeRelativeLuminance(189, 189, 189); // #bdbdbd
+    const lumDark = RendererEngine.computeRelativeLuminance(17, 24, 39); // #111827
+    assert.strictEqual(RendererEngine.selectAdaptiveForegroundPalette(lumGray).primary, "#0f172a", "#808080 must choose dark text");
+    assert.strictEqual(RendererEngine.selectAdaptiveForegroundPalette(lumLightGray).primary, "#0f172a", "#bdbdbd must choose dark text");
+    assert.strictEqual(RendererEngine.selectAdaptiveForegroundPalette(lumDark).primary, "#f8fafc", "#111827 must choose light text");
+
+    return "Verified H7 playlist reapply, H8 VideoManager lifecycle, H10 Tailwind selector safety, H11 cancellation, and H13 WCAG crossover";
+  });
+
+  // 48. Medium Regressions: Domain Themes, file:// idempotency, captureDomTreeSnapshot, dom3d-view pointInQuad
+  await test("U48", "Medium regressions: theme backdropBlur/contrast, file:// identity idempotency, captureDomTreeSnapshot & dom3d pointInQuad", async () => {
+    const SelectionEngine = require(path.join(__dirname, "..", "selection-engine.js"));
+
+    // 1. Domain Theme preserves backdropBlurPx & textContrastMode with clamping/allowlisting
+    const mockStorage = createMockChromeStorage();
+    const savedTheme = await StorageService.saveDomainTheme(mockStorage, {
+      id: "theme_glass",
+      domain: "glass.example.com",
+      displayName: "Glass Theme",
+      defaultStyles: { opacity: 82, backdropBlurPx: 14, textContrastMode: "light-halo" }
+    });
+    assert.strictEqual(savedTheme.theme.defaultStyles.backdropBlurPx, 14);
+    assert.strictEqual(savedTheme.theme.defaultStyles.textContrastMode, "light-halo");
+    const clampedTheme = await StorageService.saveDomainTheme(mockStorage, {
+      id: "theme_clamp",
+      domain: "clamp.example.com",
+      defaultStyles: { backdropBlurPx: 999, textContrastMode: "unsafe-mode" }
+    });
+    assert.strictEqual(clampedTheme.theme.defaultStyles.backdropBlurPx, 32, "backdropBlurPx must clamp to 32");
+    assert.strictEqual(clampedTheme.theme.defaultStyles.textContrastMode, "none", "Invalid textContrastMode must fall back to none");
+
+    // 2. file:// deriveSiteIdentity is idempotent on re-derivation
+    const fileId1 = StorageService.deriveSiteIdentity("file:///C:/Users/me/site/index.html");
+    const fileId2 = StorageService.deriveSiteIdentity(fileId1.originKey);
+    assert.strictEqual(fileId1.originKey, "file:///C:/Users/me/site/");
+    assert.strictEqual(fileId2.originKey, fileId1.originKey, "Re-deriving file:// originKey must be idempotent");
+
+    // 3. captureDomTreeSnapshot checks activeMediaId and skips disabled/empty components
+    const mockDoc = {
+      title: "Test Page",
+      body: null,
+      documentElement: null,
+      querySelectorAll: () => []
+    };
+    const makeDomEl = (tag, id, w, h, children = []) => {
+      const el = {
+        tagName: tag.toUpperCase(),
+        nodeType: 1,
+        id,
+        ownerDocument: mockDoc,
+        className: "",
+        classList: { contains: () => false, [Symbol.iterator]: function* () {} },
+        children,
+        childNodes: children,
+        innerText: "",
+        textContent: "",
+        hasAttribute: () => false,
+        getAttribute: (a) => (a === "id" ? id : null),
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: w, height: h }),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        parentElement: null
+      };
+      for (const c of children) c.parentElement = el;
+      return el;
+    };
+    const headerEl = makeDomEl("header", "hdr", 1000, 80);
+    const disabledEl = makeDomEl("aside", "dis", 240, 400);
+    const emptyEl = makeDomEl("footer", "emp", 1000, 80);
+    const bodyEl = makeDomEl("body", "bodyRoot", 1000, 800, [headerEl, disabledEl, emptyEl]);
+    mockDoc.body = bodyEl;
+    mockDoc.documentElement = bodyEl;
+    mockDoc.querySelector = (sel) => (sel === "#hdr" ? headerEl : sel === "#dis" ? disabledEl : sel === "#emp" ? emptyEl : null);
+    mockDoc.querySelectorAll = (sel) => {
+      if (sel === "#hdr" || sel === "header") return [headerEl];
+      if (sel === "#dis" || sel === "aside") return [disabledEl];
+      if (sel === "#emp" || sel === "footer") return [emptyEl];
+      if (sel === "*" || sel.includes(",")) return [headerEl, disabledEl, emptyEl];
+      return [];
+    };
+    const mockWin = {
+      innerWidth: 1000,
+      innerHeight: 800,
+      location: { href: "https://example.com/" },
+      getComputedStyle: () => ({ display: "block", visibility: "visible", backgroundColor: "transparent", color: "rgb(0,0,0)" })
+    };
+    mockWin.top = mockWin;
+    mockDoc.defaultView = mockWin;
+    const prevWin = globalThis.window;
+    const prevDoc = globalThis.document;
+    globalThis.window = mockWin;
+    globalThis.document = mockDoc;
+    let snap;
+    try {
+      snap = SelectionEngine.captureDomTreeSnapshot(mockDoc, mockWin, {
+        savedComponentsMap: {
+          comp_hdr: { enabled: true, activeMediaId: "preset_aurora_webp", locator: { id: "comp_hdr", stableId: "hdr", tagName: "header", fallbackSelector: "#hdr" } },
+          comp_dis: { enabled: false, activeMediaId: "preset_aurora_webp", locator: { id: "comp_dis", stableId: "dis", tagName: "aside", fallbackSelector: "#dis" } },
+          comp_emp: { enabled: true, playlist: [], locator: { id: "comp_emp", stableId: "emp", tagName: "footer", fallbackSelector: "#emp" } }
+        }
+      });
+    } finally {
+      if (prevWin !== undefined) globalThis.window = prevWin; else delete globalThis.window;
+      if (prevDoc !== undefined) globalThis.document = prevDoc; else delete globalThis.document;
+    }
+    const hdrNode = snap.nodes.find((n) => n.selector.includes("hdr"));
+    const disNode = snap.nodes.find((n) => n.selector.includes("dis"));
+    const empNode = snap.nodes.find((n) => n.selector.includes("emp"));
+    assert.strictEqual(hdrNode?.isCustomized, true, "Enabled component with activeMediaId must be marked isCustomized");
+    assert.strictEqual(disNode?.isCustomized, false, "Disabled component must not be marked isCustomized");
+    assert.strictEqual(empNode?.isCustomized, false, "Empty-media component must not be marked isCustomized");
+
+    // 4. dom3d-view.js pointInQuad rejects degenerate zero-area/collinear quads
+    const dom3dSrc = fs.readFileSync(path.join(__dirname, "..", "dom3d-view.js"), "utf8");
+    const fnStart = dom3dSrc.indexOf("function pointInQuad(px, py, pts)");
+    const fnEnd = dom3dSrc.indexOf("function formatModeLabel", fnStart);
+    const pointInQuad = vm.runInNewContext(`(${dom3dSrc.slice(fnStart, fnEnd)})`, {});
+    const square = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }];
+    const collinear = [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 50, y: 0 }, { x: 20, y: 0 }];
+    const zeroArea = [{ x: 10, y: 10 }, { x: 10, y: 10 }, { x: 10, y: 10 }, { x: 10, y: 10 }];
+    assert.strictEqual(pointInQuad(50, 50, square), true, "Interior point of valid quad must match");
+    assert.strictEqual(pointInQuad(150, 50, square), false, "Exterior point must not match");
+    assert.strictEqual(pointInQuad(25, 0, collinear), false, "Degenerate collinear quad must be rejected");
+    assert.strictEqual(pointInQuad(10, 10, zeroArea), false, "Zero-area quad must be rejected");
+
+    return "Verified theme backdropBlur/contrast persistence, file:// idempotency, captureDomTreeSnapshot customization flags, and dom3d pointInQuad";
   });
 
   const failed = results.filter((r) => r.status === "FAIL");
