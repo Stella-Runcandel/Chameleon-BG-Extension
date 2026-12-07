@@ -1134,6 +1134,7 @@
         if (layer.videoEl && videoPlaybackManager) {
           videoPlaybackManager.registerVideo(compId, layer.videoEl, {
             ...compCfg,
+            rendererControlledLoop: true,
             isEligibleForPlayback: Boolean(
               layer.isIntersecting !== false &&
               !layer.waitingAtEndForRotation &&
@@ -1647,6 +1648,7 @@
         if (videoPlaybackManager) {
           videoPlaybackManager.registerVideo(layer.compId, videoEl, {
             ...layer.config,
+            rendererControlledLoop: true,
             isEligibleForPlayback: Boolean(
               layer.isIntersecting !== false &&
               !layer.waitingAtEndForRotation &&

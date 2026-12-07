@@ -119,6 +119,7 @@
           pausedGlobally: this.pausedGlobally,
           pausedByVisibility: this.pausedByVisibility,
           isEligibleForPlayback: config.isEligibleForPlayback !== false,
+          rendererControlledLoop: config.rendererControlledLoop === true,
           isUnloaded: false,
           audioBlockedByPolicy: false,
           waitingForGesture: false,
@@ -156,6 +157,9 @@
         }
         if (config.isEligibleForPlayback !== undefined) {
           state.isEligibleForPlayback = config.isEligibleForPlayback !== false;
+        }
+        if (config.rendererControlledLoop !== undefined) {
+          state.rendererControlledLoop = config.rendererControlledLoop === true;
         }
         if (
           config.videoAudioRequestedAt !== undefined &&
@@ -204,13 +208,81 @@
         this.notifyStateChange(state);
       };
 
+      let loopRewinding = false;
+      const tryRestartLoopingVideo = () => {
+        if (loopRewinding) return false;
+        if (
+          state.rendererControlledLoop ||
+          state.pausedGlobally ||
+          state.pausedByUser ||
+          state.pausedByVisibility ||
+          state.isEligibleForPlayback === false ||
+          state.isUnloaded ||
+          !state.playbackDesired ||
+          el.loop !== true ||
+          !Number.isFinite(el.duration) ||
+          el.duration <= 0 ||
+          el.currentTime < el.duration - 0.35
+        ) {
+          return false;
+        }
+        loopRewinding = true;
+        try {
+          try { el.currentTime = 0; } catch (_) {}
+          const attemptPlay = () => {
+            try {
+              const p = el.play();
+              if (p && typeof p.catch === "function") {
+                p.catch(() => {
+                  if (!el.muted) {
+                    state.audioBlockedByPolicy = true;
+                    state.waitingForGesture = true;
+                    el.muted = true;
+                    try {
+                      const p2 = el.play();
+                      if (p2 && typeof p2.catch === "function") p2.catch(() => {});
+                    } catch (_) {}
+                    this.syncDocumentGestureCapture();
+                  }
+                });
+              }
+              state.isPlaying = true;
+            } catch (_) {}
+          };
+          attemptPlay();
+          if (typeof el.addEventListener === "function") {
+            el.addEventListener("seeked", () => {
+              if (
+                !state.rendererControlledLoop &&
+                !state.pausedByUser &&
+                !state.pausedGlobally &&
+                !state.pausedByVisibility &&
+                state.isEligibleForPlayback !== false &&
+                !state.isUnloaded &&
+                state.playbackDesired &&
+                el.paused
+              ) {
+                attemptPlay();
+              }
+            }, { once: true });
+          }
+          this.updateStatusLabel(state);
+          this.notifyStateChange(state);
+          return true;
+        } finally {
+          loopRewinding = false;
+        }
+      };
+
       const onPause = () => {
+        if (tryRestartLoopingVideo()) return;
         state.isPlaying = false;
         this.updateStatusLabel(state);
         this.notifyStateChange(state);
       };
 
       const onEnded = () => {
+        if (tryRestartLoopingVideo()) return;
         state.isPlaying = false;
         this.updateStatusLabel(state);
         this.notifyStateChange(state);
