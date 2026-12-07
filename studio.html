@@ -177,7 +177,7 @@
           </div>
           <label class="btn btn-primary upload-btn-label">
             + Import from PC
-            <input type="file" id="studioFileInput" accept="image/webp,image/avif,image/png,image/jpeg,image/gif,image/svg+xml,video/webm,video/mp4,video/ogg" multiple hidden />
+            <input type="file" id="studioFileInput" class="sr-only-file-input" accept="image/webp,image/avif,image/png,image/jpeg,image/gif,image/svg+xml,video/webm,video/mp4,video/ogg" multiple />
           </label>
         </div>
         <div class="media-picker-summary"><span id="drawerStorageText" class="storage-pill">0 uploads · 0 built-in presets · 0 B stored</span></div>
@@ -327,9 +327,9 @@
           <div class="control-field">
             <span class="field-label">How it fits</span>
             <div class="segmented-group" role="radiogroup" aria-label="Background fit mode">
-              <button type="button" class="seg-btn active" data-fit="cover">Fill</button>
-              <button type="button" class="seg-btn" data-fit="contain">Fit</button>
-              <button type="button" class="seg-btn" data-fit="repeat">Tile</button>
+              <button type="button" class="seg-btn active" role="radio" aria-checked="true" data-fit="cover">Fill</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" data-fit="contain">Fit</button>
+              <button type="button" class="seg-btn" role="radio" aria-checked="false" data-fit="repeat">Tile</button>
             </div>
           </div>
 
@@ -669,7 +669,7 @@
         </div>
         <label class="btn btn-primary upload-btn-label">
           Import media
-          <input type="file" id="libraryFileInput" accept="image/webp,image/avif,image/png,image/jpeg,image/gif,image/svg+xml,video/webm,video/mp4,video/ogg" multiple hidden />
+          <input type="file" id="libraryFileInput" class="sr-only-file-input" accept="image/webp,image/avif,image/png,image/jpeg,image/gif,image/svg+xml,video/webm,video/mp4,video/ogg" multiple />
         </label>
       </div>
       <p class="library-preferences-note">Import and WebP conversion preferences are managed in Settings &amp; Permissions → Media &amp; Storage.</p>
@@ -790,7 +790,7 @@
               <h4>Video playback guardrails</h4>
               <label class="checkbox-field">
                 <input type="checkbox" id="setEcoMode" checked />
-                <span>Pause and unload off-screen or background-tab video sources</span>
+                <span>Pause off-screen videos (preserving playback position) and unload inactive video sources</span>
               </label>
               <div class="control-field settings-control-narrow">
                 <label for="setMaxVideos">Maximum simultaneously playing videos</label>
@@ -893,19 +893,19 @@
             <div class="settings-card">
               <h4>Backup &amp; Restore</h4>
               <p class="settings-note">Export your ChameleonBG configuration and media to a local JSON file, or restore from a previous backup.</p>
-              <div class="settings-inline-actions" style="margin-top: 12px; gap: 10px; display: flex; flex-wrap: wrap;">
+              <div class="settings-inline-actions backup-actions-row">
                 <button type="button" class="btn" id="btnExportSettingsOnly">Export Settings Only</button>
                 <button type="button" class="btn" id="btnExportFullBackup">Export Full Backup (with Media)</button>
-                <label class="btn btn-secondary" style="cursor: pointer; margin: 0;">
+                <label class="btn btn-secondary upload-btn-label">
                   Import Backup…
-                  <input type="file" id="fileInputBackup" accept=".json,application/json" style="display: none;" />
+                  <input type="file" id="fileInputBackup" class="sr-only-file-input" accept=".json,application/json" />
                 </label>
               </div>
 
-              <div id="importPreflightBox" class="settings-note" style="margin-top: 16px; padding: 14px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 8px;" hidden>
-                <h5 style="margin: 0 0 8px 0; color: #38bdf8;">Backup Ready to Import</h5>
-                <p id="importPreflightSummary" style="margin: 0 0 10px 0;"></p>
-                <div style="margin-bottom: 12px; display: flex; gap: 16px;">
+              <div id="importPreflightBox" class="settings-note import-preflight-box" hidden>
+                <h5 class="import-preflight-title">Backup Ready to Import</h5>
+                <p id="importPreflightSummary" class="import-preflight-summary"></p>
+                <div class="import-mode-options">
                   <label class="radio-label">
                     <input type="radio" name="importMode" value="merge" id="importModeMerge" checked />
                     <span>Merge with existing settings</span>
@@ -915,18 +915,18 @@
                     <span>Replace existing settings</span>
                   </label>
                 </div>
-                <div style="display: flex; gap: 8px;">
+                <div class="import-preflight-actions">
                   <button type="button" class="btn btn-primary" id="btnConfirmImport">Confirm Import</button>
                   <button type="button" class="btn" id="btnCancelImport">Cancel</button>
                 </div>
               </div>
             </div>
 
-            <div class="settings-card" style="border-color: rgba(239, 68, 68, 0.3);">
-              <h4 style="color: #f87171;">Danger Zone</h4>
+            <div class="settings-card settings-danger-card">
+              <h4 class="settings-danger-heading">Danger Zone</h4>
               <p class="settings-note">Permanently delete all ChameleonBG website customizations, domain themes, and uploaded media files.</p>
-              <div class="settings-inline-actions" style="margin-top: 12px;">
-                <button type="button" class="btn" id="btnClearAllData" style="color: #f87171; border-color: rgba(239, 68, 68, 0.4);">Clear All ChameleonBG Data</button>
+              <div class="settings-inline-actions settings-danger-actions">
+                <button type="button" class="btn btn-danger-outline" id="btnClearAllData">Clear All ChameleonBG Data</button>
               </div>
             </div>
           </section>

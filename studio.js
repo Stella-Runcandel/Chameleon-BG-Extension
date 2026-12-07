@@ -71,6 +71,9 @@
   const redoStack = [];
   let studioAutoSaveEnabled = true;
   let autoSaveTimer = null;
+  let siteEpoch = 0;
+  let retargetSeq = 0;
+  let activeSavePromise = null;
   let pendingConflictRemoteConfig = null;
   let pendingThemeDefaultMedia = null;
   let pendingThemeDefaultStyles = null;
@@ -126,12 +129,14 @@
   }
 
   function revokeAllStudioUrls() {
+    releaseFramingPreviewUrl();
     for (const url of studioObjectUrls) {
       try { URL.revokeObjectURL(url); } catch (_) {}
     }
     studioObjectUrls.clear();
   }
 
+  window.addEventListener("pagehide", revokeAllStudioUrls);
   window.addEventListener("unload", revokeAllStudioUrls);
 
   function deepClone(obj) {
@@ -151,11 +156,30 @@
     updateTopbarDraftControls();
   }
 
+  function cancelPendingAutoSave() {
+    if (autoSaveTimer) {
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = null;
+    }
+  }
+
+  async function flushPendingAutoSaveForCurrentSite() {
+    cancelPendingAutoSave();
+    if (activeSavePromise) {
+      try { await activeSavePromise; } catch (_) {}
+    }
+    if (studioAutoSaveEnabled && hasUnsavedPreviewChanges()) {
+      await saveWorkingConfig(true, { silentAutoSave: true });
+    }
+  }
+
   function scheduleAutoSave() {
     if (!studioAutoSaveEnabled) return;
-    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    cancelPendingAutoSave();
+    const scheduledEpoch = siteEpoch;
     autoSaveTimer = setTimeout(async () => {
       autoSaveTimer = null;
+      if (scheduledEpoch !== siteEpoch) return;
       if (!studioAutoSaveEnabled || !hasUnsavedPreviewChanges()) return;
       await saveWorkingConfig(true, { silentAutoSave: true });
     }, 320);
@@ -198,7 +222,9 @@
     const btnReload = document.getElementById("btnReloadConflictState");
     if (!banner || !text) return;
     text.textContent = message;
-    banner.style.borderColor = isWarning ? "#dfb36e" : "#bdabf3";
+    banner.classList.toggle("is-warning", Boolean(isWarning) && !showConflictActions);
+    banner.classList.toggle("is-conflict", Boolean(showConflictActions));
+    banner.style.removeProperty("border-color");
     if (btnOverwrite) btnOverwrite.hidden = !showConflictActions;
     if (btnReload) btnReload.hidden = !showConflictActions;
     banner.hidden = false;
@@ -314,6 +340,7 @@
   }
 
   async function syncWithTargetTab() {
+    const syncEpoch = siteEpoch;
     const subtitle = document.getElementById("targetSiteSubtitle");
     const mapNotice = document.getElementById("mapStateNotice");
 
@@ -329,6 +356,7 @@
       type: "CHAMELEON_CHECK_TAB_CAPABILITY",
       tabId: targetTabId
     });
+    if (syncEpoch !== siteEpoch) return;
 
     if (!cap.ok || !cap.supported) {
       detectedComponents = getDefaultSchematicComponents();
@@ -347,6 +375,7 @@
     const tabStatus = await sendTabMessage(targetTabId, {
       type: "CHAMELEON_GET_SITE_STATUS"
     });
+    if (syncEpoch !== siteEpoch) return;
 
     if (tabStatus && tabStatus.ok) {
       if (tabStatus.diagnostics) {
@@ -1185,9 +1214,13 @@
     if (!comp) return;
 
     document.getElementById("inspectorAreaName").textContent = getComponentDisplayLabel(comp);
+    const suitBox = document.getElementById("inspectorSuitabilityBox");
     const suit = comp.suitability || { suitable: true, badgeText: "Suitable", reason: "" };
-    document.getElementById("inspectorSuitabilityBadge").textContent = suit.badgeText || "Suitable";
-    document.getElementById("inspectorSuitabilityReason").textContent = comp.matchReason || suit.reason || "";
+    const suitBadgeText = suit.badgeText || "Suitable";
+    const suitReasonText = comp.matchReason || suit.reason || "";
+    document.getElementById("inspectorSuitabilityBadge").textContent = suitBadgeText;
+    document.getElementById("inspectorSuitabilityReason").textContent = suitReasonText;
+    if (suitBox) suitBox.hidden = !(suitBadgeText || suitReasonText);
 
     const cfg = workingSiteConfig.components?.[comp.id] || getDefaultComponentConfig(comp);
     const playlist = Array.isArray(cfg.playlist) ? cfg.playlist : (cfg.activeMediaId ? [cfg.activeMediaId] : []);
@@ -1296,7 +1329,11 @@
       ? "The interval is the minimum time before a switch. If this clip is still playing when the interval expires, the next item waits until it ends."
       : "Applies when the active playlist item is a video. Images continue to rotate on the selected interval.";
     const audioHelp = document.getElementById("videoAudioHelp");
-    if (audioHelp) audioHelp.textContent = "Use Pause or Unmute beside the video on the left.";
+    if (audioHelp) {
+      const helpMsg = "Use Pause or Unmute beside the video on the left.";
+      audioHelp.textContent = helpMsg;
+      audioHelp.hidden = !hasAssignedVideo || !helpMsg;
+    }
 
     document.getElementById("sliderOpacity").value = cfg.opacity ?? 85;
     document.getElementById("valOpacity").textContent = `${cfg.opacity ?? 85}%`;
@@ -1324,7 +1361,9 @@
 
     const currentFit = cfg.fitMode || "cover";
     document.querySelectorAll(".seg-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.fit === currentFit);
+      const active = btn.dataset.fit === currentFit;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
     });
   }
 
@@ -1754,41 +1793,74 @@
   }
 
   async function saveWorkingConfig(forceOverwrite = false, options = {}) {
-    const saveRes = await sendRuntimeMessage({
-      type: "CHAMELEON_SAVE_SITE_CONFIG",
-      siteKey: targetSiteKey,
-      hostname: targetHostname,
-      siteConfig: workingSiteConfig,
-      expectedRevision: savedSiteConfig.revision,
-      baseComponents: savedSiteConfig.components,
-      forceOverwrite,
-      targetTabId
-    });
+    const saveEpoch = siteEpoch;
+    const saveKey = targetSiteKey;
+    const saveHostname = targetHostname;
+    const saveTabId = targetTabId;
 
-    if (saveRes && saveRes.conflict) {
-      pendingConflictRemoteConfig = saveRes.currentConfig || null;
-      showAlert(saveRes.error || "Another tab saved newer customizations for this site.", true, true);
-      return;
-    }
-
-    if (saveRes && saveRes.siteConfig) {
-      savedSiteConfig = deepClone(saveRes.siteConfig);
-      if (!options.silentAutoSave) {
-        workingSiteConfig = deepClone(saveRes.siteConfig);
-      } else {
-        workingSiteConfig.revision = saveRes.siteConfig.revision;
+    const runSave = async () => {
+      if (saveEpoch !== siteEpoch || saveKey !== targetSiteKey) {
+        return { ok: false, stale: true };
       }
-    } else {
-      savedSiteConfig = deepClone(workingSiteConfig);
-    }
+      const payloadConfig = deepClone(workingSiteConfig);
+      const expectedRevision = savedSiteConfig.revision;
+      const baseComponents = deepClone(savedSiteConfig.components);
 
-    pendingConflictRemoteConfig = null;
-    document.getElementById("globalAlertBanner").hidden = true;
+      const saveRes = await sendRuntimeMessage({
+        type: "CHAMELEON_SAVE_SITE_CONFIG",
+        siteKey: saveKey,
+        hostname: saveHostname,
+        siteConfig: payloadConfig,
+        expectedRevision,
+        baseComponents,
+        forceOverwrite,
+        targetTabId: saveTabId
+      });
 
-    if (options.silentAutoSave) {
-      updateTopbarDraftControls();
-    } else {
-      renderAllPanels();
+      if (saveEpoch !== siteEpoch || saveKey !== targetSiteKey) {
+        return { ok: false, stale: true };
+      }
+
+      if (saveRes && saveRes.conflict) {
+        pendingConflictRemoteConfig = saveRes.currentConfig || null;
+        showAlert(saveRes.error || "Another tab saved newer customizations for this site.", true, true);
+        return saveRes;
+      }
+
+      if (!saveRes || !saveRes.ok) {
+        showAlert(saveRes?.error || "Failed to save customizations.", true);
+        return saveRes || { ok: false };
+      }
+
+      if (saveRes.siteConfig) {
+        savedSiteConfig = deepClone(saveRes.siteConfig);
+        if (!options.silentAutoSave) {
+          workingSiteConfig = deepClone(saveRes.siteConfig);
+        } else {
+          workingSiteConfig.revision = saveRes.siteConfig.revision;
+        }
+      } else {
+        savedSiteConfig = deepClone(payloadConfig);
+      }
+
+      pendingConflictRemoteConfig = null;
+      document.getElementById("globalAlertBanner").hidden = true;
+
+      if (options.silentAutoSave) {
+        updateTopbarDraftControls();
+      } else {
+        renderAllPanels();
+      }
+      return saveRes;
+    };
+
+    const prev = activeSavePromise || Promise.resolve();
+    const current = prev.catch(() => {}).then(runSave);
+    activeSavePromise = current;
+    try {
+      return await current;
+    } finally {
+      if (activeSavePromise === current) activeSavePromise = null;
     }
   }
 
@@ -2034,6 +2106,9 @@
       renderMediaFramingPreview();
       capturePreviewSnapshot({ forceRefresh: false });
     }
+    if (studioReady && (currentView === "library" || (previousView === "library" && nextView !== "library"))) {
+      renderMediaLibraryGrids();
+    }
     if (currentView === "dom3d" && studioReady) {
       window.ChameleonDom3dView?.onViewActivated();
     }
@@ -2278,6 +2353,8 @@
     if (heading) heading.textContent = "Save Current Website Setup as Reusable Theme";
   }
 
+  let themeModalReturnFocusEl = null;
+
   function openThemeModal(theme = null) {
     const overlay = document.getElementById("themeModalOverlay");
     const heading = document.getElementById("themeModalHeading");
@@ -2294,6 +2371,7 @@
     const volumeVal = document.getElementById("themeVolumeValue");
 
     if (!overlay) return;
+    themeModalReturnFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
     if (theme) {
       if (heading) heading.textContent = theme.id ? "Edit Domain Theme" : "Save Current Website Setup as Reusable Theme";
@@ -2326,11 +2404,17 @@
     if (volumeVal && sliderVolume) volumeVal.textContent = `${sliderVolume.value}%`;
 
     overlay.hidden = false;
+    requestAnimationFrame(() => nameInput?.focus());
   }
 
   function closeThemeModal() {
     const overlay = document.getElementById("themeModalOverlay");
     if (overlay) overlay.hidden = true;
+    const returnEl = themeModalReturnFocusEl;
+    themeModalReturnFocusEl = null;
+    if (returnEl && document.contains(returnEl)) {
+      try { returnEl.focus(); } catch (_) {}
+    }
   }
 
   async function handleThemeModalSubmit(e) {
@@ -2480,10 +2564,14 @@
           return;
         }
         if (normalizeOrigin(targetSiteKey) === site.origin) {
+          cancelPendingAutoSave();
+          siteEpoch++;
           savedSiteConfig = { siteKey: site.origin, hostname: site.hostname, matchScope: "origin", enabled: true, revision: 0, components: {} };
           workingSiteConfig = deepClone(savedSiteConfig);
           undoStack.length = 0;
+          redoStack.length = 0;
           selectedCompId = "root_page";
+          renderAllPanels();
         }
         await renderWebsitesView();
       });
@@ -2548,10 +2636,19 @@
 
   // Re-point this single Studio at another website tab without opening a new Studio.
   async function retargetStudio({ tabId, siteKey, view, startPicker }) {
+    const seq = ++retargetSeq;
     const nextKey = siteKey ? normalizeOrigin(siteKey) : targetSiteKey;
     const changingSite = nextKey !== normalizeOrigin(targetSiteKey) || (Number.isInteger(tabId) && tabId !== targetTabId);
-    if (changingSite && !(await confirmLeaveCurrentSite())) return false;
     if (changingSite) {
+      cancelPendingAutoSave();
+      if (studioAutoSaveEnabled && (hasUnsavedPreviewChanges() || activeSavePromise)) {
+        await flushPendingAutoSaveForCurrentSite();
+        if (seq !== retargetSeq) return false;
+      }
+      if (!(await confirmLeaveCurrentSite())) return false;
+      if (seq !== retargetSeq) return false;
+
+      siteEpoch++;
       if (currentView === "preview") {
         stopPreviewRotation();
         ++framingPreviewRevision;
@@ -2566,6 +2663,7 @@
       redoStack.length = 0;
       selectedCompId = "root_page";
       const overview = await sendRuntimeMessage({ type: "CHAMELEON_GET_OVERVIEW", siteKey: targetSiteKey, hostname: targetHostname });
+      if (seq !== retargetSeq) return false;
       if (overview && overview.ok) {
         const foundConfig = overview.exactSiteConfig || overview.hostnameConfig;
         if (foundConfig) {
@@ -2577,6 +2675,7 @@
         }
       }
       await syncWithTargetTab();
+      if (seq !== retargetSeq) return false;
       pendingConflictRemoteConfig = null;
       try {
         const u = new URL(window.location.href);
@@ -2588,10 +2687,11 @@
         window.history.replaceState(null, "", u.href);
       } catch (_) {}
     }
+    const wasPreview = currentView === "preview";
     switchStudioView(view || "editor");
     renderAllPanels();
     if (changingSite) window.ChameleonDom3dView?.onSiteRetargeted();
-    if (changingSite && currentView === "preview") capturePreviewSnapshot();
+    if (changingSite && currentView === "preview" && wasPreview) capturePreviewSnapshot();
     refreshSiteSwitcher().catch(() => {});
     if (startPicker) {
       // The Studio is usually in the background here; keep the website in front.
@@ -2696,7 +2796,7 @@
         a.href = url;
         a.download = `chameleonbg-settings-${new Date().toISOString().slice(0, 10)}.json`;
         a.click();
-        URL.revokeObjectURL(url);
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 5000);
         showAlert("Settings backup exported successfully.");
       } catch (err) {
         showAlert(`Could not export settings: ${err?.message || err}`, true);
@@ -2715,7 +2815,7 @@
         a.href = url;
         a.download = `chameleonbg-full-backup-${new Date().toISOString().slice(0, 10)}.json`;
         a.click();
-        URL.revokeObjectURL(url);
+        setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_) {} }, 5000);
         showAlert("Full backup with media exported successfully.");
       } catch (err) {
         showAlert(`Could not export full backup: ${err?.message || err}`, true);
@@ -2763,12 +2863,50 @@
           mode
         });
         if (!res?.ok) throw new Error(res?.error || "Import failed.");
-        showAlert(`Backup successfully imported (${res.sitesImported} sites, ${res.themesImported} themes, ${res.blobsImported} media items).`);
+        cancelPendingAutoSave();
+        siteEpoch++;
         pendingImportPayload = null;
+        pendingConflictRemoteConfig = null;
         if (fileInput) fileInput.value = "";
         if (preflightBox) preflightBox.hidden = true;
+        undoStack.length = 0;
+        redoStack.length = 0;
+
+        const overview = await sendRuntimeMessage({
+          type: "CHAMELEON_GET_OVERVIEW",
+          siteKey: targetSiteKey,
+          hostname: targetHostname
+        });
+        if (overview && overview.ok) {
+          globalSettings = { ...globalSettings, ...(overview.globalSettings || {}) };
+          const foundConfig = overview.exactSiteConfig || overview.hostnameConfig;
+          if (foundConfig) {
+            savedSiteConfig = deepClone(foundConfig);
+            workingSiteConfig = deepClone(foundConfig);
+          } else {
+            savedSiteConfig = { siteKey: targetSiteKey, hostname: targetHostname, matchScope: "origin", enabled: true, revision: 0, components: {} };
+            workingSiteConfig = deepClone(savedSiteConfig);
+          }
+          if (overview.storageStats) storageStats = overview.storageStats;
+          if (overview.mediaItems) {
+            mediaItems = overview.mediaItems;
+            allMediaItems = [...overview.mediaItems];
+          }
+        }
+        if (typeof ChameleonStorageService !== "undefined") {
+          try {
+            allMediaItems = await ChameleonStorageService.listMediaMetadata({ includePresets: true });
+            mediaItems = [...allMediaItems];
+            storageStats = await ChameleonStorageService.getStorageUsageStats();
+          } catch (_) {}
+        }
+
+        await syncWithTargetTab();
+        syncSettingsControls();
+        renderAllPanels();
         await renderWebsitesView();
         await renderMediaLibraryGrids();
+        showAlert(`Backup successfully imported (${res.sitesImported} sites, ${res.themesImported} themes, ${res.blobsImported} media items).`);
       } catch (err) {
         showAlert(`Import failed: ${err?.message || err}`, true);
       }
@@ -2783,12 +2921,23 @@
       try {
         const res = await sendRuntimeMessage({ type: "CHAMELEON_CLEAR_ALL_DATA", confirmed: true });
         if (!res?.ok) throw new Error(res?.error || "Clear failed.");
+        cancelPendingAutoSave();
+        siteEpoch++;
         applyStudioTheme("dark");
         try { localStorage.removeItem(STUDIO_THEME_KEY); } catch (_) {}
         showAlert("All ChameleonBG data has been cleared.");
         savedSiteConfig = { siteKey: targetSiteKey, hostname: targetHostname, matchScope: "origin", enabled: true, revision: 0, components: {} };
         workingSiteConfig = deepClone(savedSiteConfig);
         undoStack.length = 0;
+        redoStack.length = 0;
+        pendingConflictRemoteConfig = null;
+        if (typeof ChameleonStorageService !== "undefined") {
+          try {
+            allMediaItems = await ChameleonStorageService.listMediaMetadata({ includePresets: true });
+            mediaItems = [...allMediaItems];
+            storageStats = await ChameleonStorageService.getStorageUsageStats();
+          } catch (_) {}
+        }
         await renderWebsitesView();
         await renderMediaLibraryGrids();
         renderAllPanels();
@@ -2801,6 +2950,33 @@
     document.getElementById("btnCloseThemeModal")?.addEventListener("click", closeThemeModal);
     document.getElementById("btnCancelThemeModal")?.addEventListener("click", closeThemeModal);
     document.getElementById("themeModalForm")?.addEventListener("submit", handleThemeModalSubmit);
+    const themeOverlay = document.getElementById("themeModalOverlay");
+    if (themeOverlay) {
+      themeOverlay.addEventListener("click", (e) => {
+        if (e.target === themeOverlay) closeThemeModal();
+      });
+      themeOverlay.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          closeThemeModal();
+          return;
+        }
+        if (e.key === "Tab") {
+          const focusables = Array.from(themeOverlay.querySelectorAll('button:not([disabled]), input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+            .filter((el) => el.offsetParent !== null);
+          if (focusables.length === 0) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (e.shiftKey && document.activeElement === first) {
+            e.preventDefault();
+            last.focus();
+          } else if (!e.shiftKey && document.activeElement === last) {
+            e.preventDefault();
+            first.focus();
+          }
+        }
+      });
+    }
 
     document.getElementById("themeSliderOpacity")?.addEventListener("input", (e) => {
       const el = document.getElementById("themeOpacityValue");
@@ -2866,7 +3042,6 @@
     document.querySelectorAll(".nav-tab").forEach((btn) => {
       btn.addEventListener("click", () => {
         switchStudioView(btn.dataset.view);
-        renderMediaLibraryGrids();
       });
     });
 
@@ -2893,6 +3068,7 @@
         if (event.target === pickerDialog) closeEditorMediaPicker();
       });
       pickerDialog.addEventListener("keydown", (event) => {
+        if (event.target.closest("button")) return;
         if ((event.key === "Enter" || event.key === " ") && event.target.closest(".media-item-card")) {
           event.preventDefault();
           const card = event.target.closest(".media-item-card");
@@ -2901,7 +3077,6 @@
       });
       pickerDialog.addEventListener("cancel", () => {
         pickerSelectedMediaIds.clear();
-        renderMediaLibraryGrids();
       });
     }
 
@@ -2914,11 +3089,15 @@
     });
 
     document.getElementById("btnReloadConflictState").addEventListener("click", () => {
+      cancelPendingAutoSave();
+      siteEpoch++;
       if (pendingConflictRemoteConfig) {
         savedSiteConfig = deepClone(pendingConflictRemoteConfig);
         workingSiteConfig = deepClone(pendingConflictRemoteConfig);
         pendingConflictRemoteConfig = null;
       }
+      undoStack.length = 0;
+      redoStack.length = 0;
       document.getElementById("globalAlertBanner").hidden = true;
       renderAllPanels();
     });
@@ -3031,6 +3210,8 @@
     });
 
     document.getElementById("btnStudioDiscard").addEventListener("click", async () => {
+      cancelPendingAutoSave();
+      siteEpoch++;
       workingSiteConfig = deepClone(savedSiteConfig);
       undoStack.length = 0;
       redoStack.length = 0;
@@ -3136,9 +3317,10 @@
         }
       });
       el.addEventListener("input", (e) => {
+        const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
+        if (!comp) return;
         const val = Number(e.target.value);
         document.getElementById(valId).textContent = `${val}${unit}`;
-        const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
         const cfg = ensureComponentInWorkingConfig(comp);
         cfg[prop] = val;
         scheduleSliderPreviewSync();
@@ -3163,8 +3345,9 @@
     });
 
     document.getElementById("selectTextContrastMode")?.addEventListener("change", (e) => {
-      pushUndoState();
       const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
+      if (!comp) return;
+      pushUndoState();
       const cfg = ensureComponentInWorkingConfig(comp);
       cfg.textContrastMode = e.target.value || "none";
       pushLivePreviewToTab(false);
@@ -3173,8 +3356,9 @@
 
     document.querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        pushUndoState();
         const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
+        if (!comp) return;
+        pushUndoState();
         const cfg = ensureComponentInWorkingConfig(comp);
         cfg.fitMode = btn.dataset.fit;
         pushLivePreviewToTab(false);
@@ -3183,8 +3367,9 @@
     });
 
     document.getElementById("selectRotationInterval").addEventListener("change", (e) => {
-      pushUndoState();
       const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
+      if (!comp) return;
+      pushUndoState();
       const cfg = ensureComponentInWorkingConfig(comp);
       if (e.target.value === "custom") {
         const current = Number(cfg.rotationIntervalSec || 0);
@@ -3230,8 +3415,9 @@
     });
 
     document.getElementById("chkShufflePlaylist").addEventListener("change", (e) => {
-      pushUndoState();
       const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
+      if (!comp) return;
+      pushUndoState();
       const cfg = ensureComponentInWorkingConfig(comp);
       cfg.shuffle = e.target.checked;
       pushLivePreviewToTab(false);
@@ -3242,11 +3428,13 @@
       pushUndoState();
       workingSiteConfig.matchScope = e.target.value || "origin";
       updateTopbarDraftControls();
+      scheduleAutoSave();
     });
 
     document.getElementById("inputTintColor").addEventListener("input", (e) => {
-      pushUndoState();
       const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
+      if (!comp) return;
+      pushUndoState();
       const cfg = ensureComponentInWorkingConfig(comp);
       cfg.tintColor = e.target.value;
       pushLivePreviewToTab(false);
@@ -3299,16 +3487,18 @@
     }
 
     document.getElementById("selectRenderMode").addEventListener("change", (e) => {
-      pushUndoState();
       const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
+      if (!comp) return;
+      pushUndoState();
       const cfg = ensureComponentInWorkingConfig(comp);
       cfg.renderModeOverride = e.target.value || null;
       pushLivePreviewToTab(false);
     });
 
     document.getElementById("chkSoftenWrappers").addEventListener("change", (e) => {
-      pushUndoState();
       const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
+      if (!comp) return;
+      pushUndoState();
       const cfg = ensureComponentInWorkingConfig(comp);
       cfg.softenOpaqueWrappers = e.target.checked;
       pushLivePreviewToTab(false);
@@ -3337,6 +3527,12 @@
     });
 
     window.addEventListener("keydown", (e) => {
+      if (e.target && e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (currentView !== "editor" && currentView !== "preview") return;
+      const themeModal = document.getElementById("themeModalOverlay");
+      const pickerDialog = document.getElementById("editorMediaPickerDialog");
+      if ((themeModal && !themeModal.hidden) || (pickerDialog && pickerDialog.open)) return;
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
         if (undoStack.length > 0) {
           e.preventDefault();
@@ -3489,15 +3685,15 @@
             id: compId,
             label: node.label || node.selector || "Selected Element",
             category: node.category || "Content Region",
+            dimensionsText: node.rect ? `${node.rect.width} × ${node.rect.height} px` : "",
             suitability: node.suitability || { suitable: true, recommendedMode: "mode-b", badgeText: "Ready • Layered Section", reason: "Targeted from 3D DOM View." },
             locator: node.locator || { id: compId, isWholePage: compId === "root_page", fallbackSelector: node.selector || "body" },
-            mapRect: node.mapRect || { x: 10, y: 12, w: 80, h: 30 }
+            rect: node.mapRect || { x: 10, y: 12, w: 80, h: 30 }
           };
           detectedComponents.push(comp);
         } else if (node.locator && !comp.locator) {
           comp.locator = node.locator;
         }
-        ensureComponentInWorkingConfig(comp);
         selectedCompId = comp.id;
         areaGroupOpenStates.set(comp.category || "Content Region", true);
         switchStudioView("editor");
