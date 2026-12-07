@@ -1,9 +1,12 @@
 /**
- * ChameleonBG v3 Experimental — Real Firefox E2E Browser Test Suite
+ * ChameleonBG — Real Firefox E2E Browser Test Suite
  * Runs against an isolated temporary Firefox profile (never touches user profiles).
- * Usage: node tests/firefox_e2e_tests.mjs
+ * Usage:
+ *   node tests/firefox_e2e_tests.mjs
+ *   node tests/firefox_e2e_tests.mjs --live-url=https://example.com/
  */
 import { spawn } from "node:child_process";
+import http from "node:http";
 import net from "node:net";
 import fs from "node:fs";
 import os from "node:os";
@@ -14,7 +17,19 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const EXT_DIR = path.resolve(__dirname, "..");
 const PROFILE_DIR = path.join(os.tmpdir(), `chameleonbg-ff-e2e-${Date.now()}`);
-const PORT = 2845;
+
+const MIME_TYPES = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".webp": "image/webp",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+};
 
 const FIREFOX_CANDIDATES = [
   process.env.FIREFOX_PATH,
@@ -36,18 +51,91 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const TINY_PNG_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      const port = addr && typeof addr === "object" ? addr.port : 0;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+function startFixtureServer(rootDir) {
+  const resolvedRoot = path.resolve(rootDir);
+  const server = http.createServer((req, res) => {
+    try {
+      const urlPath = new URL(req.url || "/", "http://127.0.0.1").pathname;
+      const relPath = decodeURIComponent(urlPath).replace(/^\/+/, "");
+      const filePath = path.resolve(resolvedRoot, relPath || "tests/fixtures/extension_smoke.html");
+      if (filePath !== resolvedRoot && !filePath.startsWith(resolvedRoot + path.sep)) {
+        res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Forbidden");
+        return;
+      }
+      if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Not Found");
+        return;
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, { "Content-Type": MIME_TYPES[ext] || "application/octet-stream" });
+      fs.createReadStream(filePath).pipe(res);
+    } catch (err) {
+      res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end(String(err?.message || err));
+    }
+  });
+
+  return new Promise((resolve, reject) => {
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      const port = addr && typeof addr === "object" ? addr.port : 0;
+      resolve({ server, port });
+    });
+  });
+}
+
 class MarionetteClient {
   constructor(socket) {
     this.socket = socket;
     this.buf = Buffer.alloc(0);
     this.nextId = 1;
     this.pending = new Map();
+    this.closed = false;
     this.handshakeResolve = null;
-    this.handshakePromise = new Promise((r) => { this.handshakeResolve = r; });
+    this.handshakeReject = null;
+    this.handshakePromise = new Promise((resolve, reject) => {
+      this.handshakeResolve = resolve;
+      this.handshakeReject = reject;
+    });
     socket.on("data", (chunk) => {
       this.buf = Buffer.concat([this.buf, chunk]);
       this._drain();
     });
+    socket.on("error", (err) => {
+      this._rejectAll(err instanceof Error ? err : new Error(String(err)));
+    });
+    socket.on("close", () => {
+      this._rejectAll(new Error("Marionette socket closed"));
+    });
+  }
+  _rejectAll(err) {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.handshakeReject) {
+      this.handshakeReject(err);
+      this.handshakeResolve = null;
+      this.handshakeReject = null;
+    }
+    for (const [, p] of this.pending) {
+      p.reject(err);
+    }
+    this.pending.clear();
   }
   _drain() {
     while (true) {
@@ -57,9 +145,19 @@ class MarionetteClient {
       if (Number.isNaN(len) || this.buf.length < colonIdx + 1 + len) return;
       const body = this.buf.subarray(colonIdx + 1, colonIdx + 1 + len).toString("utf8");
       this.buf = this.buf.subarray(colonIdx + 1 + len);
-      const parsed = JSON.parse(body);
+      let parsed;
+      try {
+        parsed = JSON.parse(body);
+      } catch (err) {
+        this._rejectAll(err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
       if (!Array.isArray(parsed) && parsed.applicationType) {
-        this.handshakeResolve(parsed);
+        if (this.handshakeResolve) {
+          this.handshakeResolve(parsed);
+          this.handshakeResolve = null;
+          this.handshakeReject = null;
+        }
       } else if (Array.isArray(parsed) && parsed[0] === 1) {
         const [, id, err, res] = parsed;
         const p = this.pending.get(id);
@@ -72,15 +170,24 @@ class MarionetteClient {
     }
   }
   send(cmd, params = {}) {
+    if (this.closed || this.socket.destroyed) {
+      return Promise.reject(new Error(`Marionette socket is closed (cannot send ${cmd})`));
+    }
     const id = this.nextId++;
     const payload = JSON.stringify([0, id, cmd, params]);
     const frame = `${Buffer.byteLength(payload, "utf8")}:${payload}`;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      this.socket.write(frame, "utf8");
+      this.socket.write(frame, "utf8", (writeErr) => {
+        if (writeErr && this.pending.has(id)) {
+          this.pending.delete(id);
+          reject(writeErr);
+        }
+      });
     });
   }
   close() {
+    this._rejectAll(new Error("Marionette client closed"));
     try { this.socket.destroy(); } catch {}
   }
 }
@@ -136,11 +243,21 @@ async function openExtTab(m, url) {
 }
 
 async function main() {
+  const liveUrlArg = process.argv.find((a) => a.startsWith("--live-url="));
+  const liveUrl = liveUrlArg ? liveUrlArg.slice("--live-url=".length).trim() : null;
+
+  const { server: fixtureServer, port: fixturePort } = await startFixtureServer(EXT_DIR);
+  const marionettePort = await getFreePort();
+  const smokeUrl = `http://127.0.0.1:${fixturePort}/tests/fixtures/extension_smoke.html`;
+  const solaceUrl = `http://127.0.0.1:${fixturePort}/store-demos/solace.html`;
+  const targetUrl = liveUrl || solaceUrl;
+  const targetOrigin = new URL(targetUrl).origin;
+
   fs.mkdirSync(PROFILE_DIR, { recursive: true });
   fs.writeFileSync(
     path.join(PROFILE_DIR, "user.js"),
     [
-      `user_pref("marionette.port", ${PORT});`,
+      `user_pref("marionette.port", ${marionettePort});`,
       'user_pref("xpinstall.signatures.required", false);',
       'user_pref("browser.shell.checkDefaultBrowser", false);',
       'user_pref("browser.startup.homepage_override.mstone", "ignore");',
@@ -176,7 +293,7 @@ async function main() {
 
   let m;
   try {
-    m = await connectMarionette(PORT);
+    m = await connectMarionette(marionettePort);
     await m.send("WebDriver:NewSession", { capabilities: {} });
     const addonRes = await m.send("Addon:Install", { path: EXT_DIR, temporary: true });
     await sleep(1000);
@@ -198,9 +315,14 @@ async function main() {
     assert(extUuid, "Extension UUID must be registered in Firefox temp profile");
     const base = `moz-extension://${extUuid}`;
 
-    // Open Khan Academy in tab 1
-    await m.send("WebDriver:Navigate", { url: "https://www.khanacademy.org/" });
-    await sleep(1800);
+    // Verify local smoke fixture loads cleanly offline, then open the target site in tab 1
+    await m.send("WebDriver:Navigate", { url: smokeUrl });
+    await sleep(400);
+    const smokeTitle = await exec(m, `return document.title;`);
+    assert(smokeTitle.includes("ChameleonBG"), `Expected local smoke fixture title, got "${smokeTitle}"`);
+
+    await m.send("WebDriver:Navigate", { url: targetUrl });
+    await sleep(liveUrl ? 1800 : 600);
 
     // B1: Popup clean state on protected browser page
     await runTest("B1", "Popup loads cleanly with single notice and no duplicate errors", async () => {
@@ -222,7 +344,7 @@ async function main() {
     // B2: Studio Visual Editor default layout & single Pick button
     let studioHandle;
     await runTest("B2", "Visual Editor opens Customize by default with a single Pick button and no empty playlist clutter", async () => {
-      studioHandle = await openExtTab(m, `${base}/studio.html?siteKey=${encodeURIComponent("https://www.khanacademy.org")}`);
+      studioHandle = await openExtTab(m, `${base}/studio.html?siteKey=${encodeURIComponent(targetOrigin)}`);
       await sleep(1000);
       const state = await exec(m, `
         const pickButtons = Array.from(document.querySelectorAll('#viewEditor button'))
@@ -244,7 +366,7 @@ async function main() {
       assert.strictEqual(state.pauseVideosHidden, true, "Pause videos button must be hidden when 0 videos");
       assert.strictEqual(state.discardHidden, true, "Discard button must be hidden in Auto-save mode");
       assert.strictEqual(state.saveHidden, true, "Save button must be hidden in Auto-save mode");
-      return "Customize open, 1 Pick button, zero empty clutter";
+      return `Customize open for ${targetOrigin}, 1 Pick button, zero empty clutter`;
     });
 
     // B3: 18-item media picker scrollability + Icons/List File-Explorer toggle
@@ -307,13 +429,11 @@ async function main() {
       return `Icons card=${Math.round(gridMetrics.cardH)}px (scrollable ${gridMetrics.gridScrollH}px/${gridMetrics.gridClientH}px), List row=${Math.round(listMetrics.cardH)}px`;
     });
 
-    // B4 & B5: Apply long filename, verify no Remove button clipping, test Quick Looks & Undo + tab switch hygiene
+    // B4: Apply long filename, verify no Remove button clipping, test Quick Looks & Undo + tab switch hygiene
     await runTest("B4", "Long filename does not clip Remove button, Quick Looks update sliders, and Undo restores values", async () => {
-      // Select the long-named wallpaper and apply it
       await exec(m, `
         const cards = Array.from(document.querySelectorAll('#studioMediaGrid .media-item-card'));
         const target = cards.find((c) => (c.textContent || '').includes('cave_sunshaft')) || cards[0];
-        // Deselect others if any, select target
         cards.forEach((c) => {
           if (c.classList.contains('picker-selected') && c !== target) c.querySelector('button')?.click();
         });
@@ -390,7 +510,138 @@ async function main() {
       const previewVisible = await exec(m, `return !document.getElementById('viewPreview')?.hidden;`);
       assert.strictEqual(currentHandle, studioHandle, "Active tab must remain Studio (no visual switch to target tab)");
       assert.strictEqual(previewVisible, true, "Preview view must be visible");
+      await exec(m, `document.getElementById('tabBtnEditor')?.click();`);
+      await sleep(250);
       return "Studio stayed active with zero tab flash when entering Preview";
+    });
+
+    // B6: Light Mode rendering & persistence
+    await runTest("B6", "Studio Light Mode toggle updates theme attribute, CSS surface colors, and persists", async () => {
+      await exec(m, `document.getElementById('btnStudioThemeToggle')?.click();`);
+      await sleep(300);
+      const lightState = await exec(m, `
+        const bodyBg = getComputedStyle(document.body).backgroundColor;
+        const toggle = document.getElementById('btnStudioThemeToggle');
+        return {
+          datasetTheme: document.documentElement.dataset.studioTheme,
+          storedTheme: localStorage.getItem('chameleonStudioColorMode'),
+          pressed: toggle?.getAttribute('aria-pressed'),
+          settingsVal: document.getElementById('setStudioThemeMode')?.value,
+          bodyBg,
+        };
+      `);
+      assert.strictEqual(lightState.datasetTheme, "light", "Root dataset.studioTheme must become 'light'");
+      assert.strictEqual(lightState.storedTheme, "light", "Light mode must persist to localStorage");
+      assert.strictEqual(lightState.pressed, "true", "Theme toggle aria-pressed must be 'true' in light mode");
+      assert.strictEqual(lightState.settingsVal, "light", "Settings color mode select must sync to 'light'");
+      const rgbMatch = lightState.bodyBg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+      assert(rgbMatch, `Expected RGB background color, got ${lightState.bodyBg}`);
+      const [r, g, b] = [Number(rgbMatch[1]), Number(rgbMatch[2]), Number(rgbMatch[3])];
+      assert(r > 200 && g > 200 && b > 200, `Light mode body background must be light (got ${lightState.bodyBg})`);
+
+      // Toggle back to Dark Mode
+      await exec(m, `document.getElementById('btnStudioThemeToggle')?.click();`);
+      await sleep(250);
+      const darkTheme = await exec(m, `return document.documentElement.dataset.studioTheme;`);
+      assert.strictEqual(darkTheme, "dark", "Second toggle must return to dark mode");
+      return `Light mode verified (body=${lightState.bodyBg}), restored to dark`;
+    });
+
+    // B7: 3D DOM View tab (#viewDom3d)
+    await runTest("B7", "3D DOM View tab (#viewDom3d) renders canvas, controls, and returns cleanly to Editor", async () => {
+      await exec(m, `document.getElementById('tabBtnDom3d')?.click();`);
+      await sleep(500);
+      const dom3dState = await exec(m, `
+        const view = document.getElementById('viewDom3d');
+        const canvas = document.getElementById('dom3dCanvas');
+        const rect = canvas?.getBoundingClientRect();
+        const explode = document.getElementById('dom3dExplodeSlider');
+        if (explode) {
+          explode.value = '40';
+          explode.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        const colorMode = document.getElementById('dom3dColorMode');
+        if (colorMode) {
+          colorMode.value = 'suitability';
+          colorMode.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        document.querySelector('[data-dom3d-preset="top"]')?.click();
+        return {
+          viewHidden: view?.hidden,
+          editorHidden: document.getElementById('viewEditor')?.hidden,
+          canvasW: rect?.width || 0,
+          canvasH: rect?.height || 0,
+          explodeVal: document.getElementById('dom3dExplodeVal')?.textContent,
+          colorModeVal: colorMode?.value,
+          presetCount: document.querySelectorAll('[data-dom3d-preset]').length,
+          hasController: Boolean(window.ChameleonDom3dView),
+        };
+      `);
+      assert.strictEqual(dom3dState.viewHidden, false, "#viewDom3d must be visible");
+      assert.strictEqual(dom3dState.editorHidden, true, "#viewEditor must be hidden while in 3D DOM View");
+      assert(dom3dState.canvasW > 100 && dom3dState.canvasH > 100, `3D canvas must have non-zero size (${dom3dState.canvasW}x${dom3dState.canvasH})`);
+      assert.strictEqual(dom3dState.explodeVal, "40px", "Layer spacing slider must update readout to 40px");
+      assert.strictEqual(dom3dState.colorModeVal, "suitability", "Color mode select must update to suitability");
+      assert.strictEqual(dom3dState.presetCount, 4, "All 4 camera preset buttons (Iso/Top/Side/Front) must exist");
+      assert.strictEqual(dom3dState.hasController, true, "ChameleonDom3dView controller must be loaded");
+
+      await exec(m, `document.getElementById('tabBtnEditor')?.click();`);
+      await sleep(250);
+      const backToEditor = await exec(m, `
+        return {
+          viewDom3dHidden: document.getElementById('viewDom3d')?.hidden,
+          viewEditorHidden: document.getElementById('viewEditor')?.hidden,
+        };
+      `);
+      assert.strictEqual(backToEditor.viewDom3dHidden, true, "#viewDom3d must hide when switching back");
+      assert.strictEqual(backToEditor.viewEditorHidden, false, "#viewEditor must become visible again");
+      return `3D DOM canvas ${Math.round(dom3dState.canvasW)}x${Math.round(dom3dState.canvasH)}px, controls & camera presets verified`;
+    });
+
+    // B8: Studio navigation across all views & Settings controls
+    await runTest("B8", "Studio top-level navigation maintains exclusive views and Settings controls work", async () => {
+      const views = [
+        ["tabBtnLibrary", "viewLibrary"],
+        ["tabBtnWebsites", "viewWebsites"],
+        ["tabBtnSettings", "viewSettings"],
+      ];
+      for (const [btnId, viewId] of views) {
+        await exec(m, `document.getElementById(arguments[0])?.click();`, [btnId]);
+        await sleep(300);
+        const vis = await exec(m, `
+          const ids = ['viewEditor', 'viewPreview', 'viewDom3d', 'viewLibrary', 'viewWebsites', 'viewSettings'];
+          return Object.fromEntries(ids.map((id) => [id, !document.getElementById(id)?.hidden]));
+        `);
+        for (const [id, isVisible] of Object.entries(vis)) {
+          assert.strictEqual(isVisible, id === viewId, `Only ${viewId} should be visible after clicking ${btnId} (${id}=${isVisible})`);
+        }
+      }
+
+      // Exercise Settings navigation & controls inside #viewSettings
+      const settingsCheck = await exec(m, `
+        document.querySelector('[data-settings-target="settings-site-access"]')?.click();
+        document.getElementById('btnOpenSiteAccessHelp')?.click();
+        const helpVisible = !document.getElementById('siteAccessHelpText')?.hidden;
+        const maxVideos = document.getElementById('setMaxVideos');
+        const ecoMode = document.getElementById('setEcoMode');
+        const storageCount = document.getElementById('settingsStorageCount')?.textContent || '';
+        return {
+          helpVisible,
+          hasMaxVideos: Boolean(maxVideos),
+          hasEcoMode: Boolean(ecoMode),
+          storageCount,
+        };
+      `);
+      assert.strictEqual(settingsCheck.helpVisible, true, "Site access help disclosure must open on click");
+      assert.strictEqual(settingsCheck.hasMaxVideos, true, "Max concurrent videos selector must exist");
+      assert.strictEqual(settingsCheck.hasEcoMode, true, "Eco mode checkbox must exist");
+      assert(settingsCheck.storageCount.length > 0, "Storage count metric must be populated");
+
+      await exec(m, `document.getElementById('tabBtnEditor')?.click();`);
+      await sleep(250);
+      const editorRestored = await exec(m, `return !document.getElementById('viewEditor')?.hidden;`);
+      assert.strictEqual(editorRestored, true, "Visual Editor must restore cleanly after Settings");
+      return `Exclusive visibility verified across all Studio tabs; Settings (${settingsCheck.storageCount}) interactive`;
     });
 
     const failed = results.filter((r) => r.status === "FAIL");
@@ -399,6 +650,7 @@ async function main() {
   } finally {
     if (m) m.close();
     try { ff.kill(); } catch {}
+    try { fixtureServer.close(); } catch {}
     await sleep(400);
     try { fs.rmSync(PROFILE_DIR, { recursive: true, force: true }); } catch {}
   }

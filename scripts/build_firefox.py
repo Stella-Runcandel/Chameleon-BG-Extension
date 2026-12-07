@@ -7,6 +7,7 @@ build scripts, and local developer files from the submitted add-on.
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -20,6 +21,7 @@ FILES = (
     "background.js",
     "content.css",
     "content.js",
+    "dom3d-view.js",
     "icons/icon16.png",
     "icons/icon48.png",
     "icons/icon128.png",
@@ -42,9 +44,9 @@ FILES = (
 
 def main():
     manifest = json.loads((ROOT / "manifest.json").read_text(encoding="utf-8"))
-    version = manifest["version"]
-    if version != "2.4.0":
-        raise SystemExit(f"Expected release version 2.4.0, got {version}")
+    version = manifest.get("version", "")
+    if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise SystemExit(f"Expected semantic version (X.Y.Z), got {version!r}")
     if manifest["browser_specific_settings"]["gecko"]["id"] != "chameleonbg@local.experimental":
         raise SystemExit("Refusing to package a different Firefox add-on ID")
     if "test" in manifest["name"].lower():

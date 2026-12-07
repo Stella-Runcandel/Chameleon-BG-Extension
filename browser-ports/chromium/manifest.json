@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "ChameleonBG — Custom Website Backgrounds",
-  "version": "2.4.0",
-  "description": "Local website background studio with media playlists, visual adjustments, previews, and reusable Domain Themes.",
+  "version": "2.5.0",
+  "description": "Chromium visual background studio with reliable audio playback, Domain Themes, safe data lifecycle, and streamlined site access.",
   "permissions": [
     "storage",
     "unlimitedStorage",
