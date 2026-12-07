@@ -12,6 +12,7 @@
   "use strict";
 
   const previewObjectUrls = new Set();
+  let stripRenderSeq = 0;
 
   function cleanupPreviewUrls() {
     for (const u of previewObjectUrls) {
@@ -20,7 +21,7 @@
     previewObjectUrls.clear();
   }
 
-  window.addEventListener("unload", cleanupPreviewUrls);
+  window.addEventListener("pagehide", cleanupPreviewUrls);
 
   function sendMessage(payload) {
     return new Promise((resolve) => {
@@ -80,7 +81,7 @@
     const popupActiveControls = document.getElementById("popupActiveControls");
     siteHostLabel.textContent = capability.supported ? currentHostname : "Browser Page";
     consentHostname.textContent = currentHostname;
-    consentOrigin.textContent = currentHostname;
+    consentOrigin.textContent = siteOrigin;
 
     if (!capability.supported) {
       unsupportedNotice.hidden = false;
@@ -174,14 +175,28 @@
       storageUsageText.textContent = `${st.itemCount} saved • ${st.formattedTotal} used`;
     }
 
-    const configuredEntries = Object.values(siteCfg.components || {}).filter(
-      (c) => c && c.enabled !== false && ((c.playlist && c.playlist.length > 0) || c.activeMediaId)
-    );
+    const stripContext = {
+      siteKey: currentSiteKey,
+      hostname: currentHostname,
+      onSiteConfigUpdated: (updatedCfg) => {
+        siteCfg = updatedCfg || siteCfg;
+        updateCustomizationStatus();
+      },
+      onError: (msg) => {
+        siteAccessStateText.hidden = false;
+        siteAccessStateText.textContent = msg;
+        siteAccessStateText.dataset.state = "error";
+      }
+    };
+
     updateCustomizationStatus();
     renderAccessState();
-    await renderSavedMediaStrip(savedMediaStrip, overview.mediaItems || [], activeTab, runtimeEnabled);
+    await renderSavedMediaStrip(savedMediaStrip, overview.mediaItems || [], activeTab, runtimeEnabled, stripContext);
 
     function updateCustomizationStatus() {
+      const configuredEntries = Object.values(siteCfg?.components || {}).filter(
+        (c) => c && c.enabled !== false && ((c.playlist && c.playlist.length > 0) || c.activeMediaId)
+      );
       if (configuredEntries.length > 0) {
         customizationStatusText.textContent = configuredEntries.length === 1
           ? `1 area (${configuredEntries[0].friendlyName || "Customized"})`
@@ -224,8 +239,9 @@
       capability.injectionError = injectionReady ? null : (response.warning || "The page agent could not be started. Reload the tab and try again.");
       hideConsentPanel();
       renderAccessState();
-      await renderSavedMediaStrip(savedMediaStrip, overview.mediaItems || [], activeTab, runtimeEnabled);
+      await renderSavedMediaStrip(savedMediaStrip, overview.mediaItems || [], activeTab, runtimeEnabled, stripContext);
       if (response.warning || !injectionReady) {
+        siteAccessStateText.hidden = false;
         siteAccessStateText.textContent = response.warning || "Site access is saved, but ChameleonBG could not start on this tab. Reload the page and try again.";
         siteAccessStateText.dataset.state = "error";
       }
@@ -241,6 +257,7 @@
       });
       if (!response.ok) {
         siteEnableCheckbox.checked = siteEnabled;
+        siteAccessStateText.hidden = false;
         siteAccessStateText.textContent = response.error || "Could not turn off this site.";
         siteAccessStateText.dataset.state = "error";
         return;
@@ -251,7 +268,7 @@
       siteAccess = { ...(siteAccess || {}), enabled: false };
       hideConsentPanel();
       renderAccessState();
-      await renderSavedMediaStrip(savedMediaStrip, overview.mediaItems || [], activeTab, false);
+      await renderSavedMediaStrip(savedMediaStrip, overview.mediaItems || [], activeTab, false, stripContext);
     }
 
     siteEnableCheckbox.addEventListener("change", async () => {
@@ -317,11 +334,13 @@
               permissionGranted = true; consentAccepted = true; siteEnabled = true; runtimeEnabled = true;
               hideConsentPanel();
               renderAccessState();
+              await renderSavedMediaStrip(savedMediaStrip, overview.mediaItems || [], activeTab, true, stripContext);
               ok = true;
             }
           }
           await sendMessage({ type: "CHAMELEON_CANCEL_ENABLE", tabId: activeTab.id, siteKey: currentSiteKey });
         } catch (err) {
+          await sendMessage({ type: "CHAMELEON_CANCEL_ENABLE", tabId: activeTab.id, siteKey: currentSiteKey }).catch(() => {});
           setFeedback(err && err.message ? err.message : "Could not request browser access.", true);
         } finally {
           btnConfirmSiteEnable.disabled = false;
@@ -356,11 +375,13 @@
         consentAccepted = false;
         siteEnabled = false;
         runtimeEnabled = false;
+        capability.persistentHostPermissionPresent = false;
         siteAccess = { ...(siteAccess || {}), enabled: false, consentVersion: 0, consentAcceptedAt: null };
         hideConsentPanel();
         renderAccessState();
-        await renderSavedMediaStrip(savedMediaStrip, overview.mediaItems || [], activeTab, false);
+        await renderSavedMediaStrip(savedMediaStrip, overview.mediaItems || [], activeTab, false, stripContext);
       } catch (err) {
+        siteAccessStateText.hidden = false;
         siteAccessStateText.textContent = err && err.message ? err.message : "Could not revoke browser permission.";
         siteAccessStateText.dataset.state = "error";
       } finally {
@@ -442,16 +463,18 @@
         targetTabId: activeTab.id
       });
       if (!response.ok) {
+        siteAccessStateText.hidden = false;
         siteAccessStateText.textContent = response.error || "Could not reset this site's customizations.";
         siteAccessStateText.dataset.state = "error";
         return;
       }
-      customizationStatusText.textContent = "None configured";
-      btnResetSite.hidden = true;
+      siteCfg = response.siteConfig || { ...siteCfg, components: {} };
+      updateCustomizationStatus();
     });
   });
 
-  async function renderSavedMediaStrip(container, mediaItems, activeTab, isTabSupported) {
+  async function renderSavedMediaStrip(container, mediaItems, activeTab, isTabSupported, context = {}) {
+    const renderToken = ++stripRenderSeq;
     cleanupPreviewUrls();
     container.replaceChildren();
     // Show user's own uploaded wallpapers first, then built-in presets
@@ -464,6 +487,7 @@
     const topItems = sortedItems.slice(0, 4);
 
     for (const item of topItems) {
+      if (renderToken !== stripRenderSeq) return;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "strip-thumb";
@@ -477,6 +501,7 @@
       } else if (typeof ChameleonStorageService !== "undefined" && isTabSupported) {
         // Decode full blobs for thumbnails only when the strip is actionable (lighter popup open).
         const fullRec = await ChameleonStorageService.getMediaRecordWithBlob(item.id);
+        if (renderToken !== stripRenderSeq) return;
         if (fullRec && fullRec.blob) {
           const u = URL.createObjectURL(fullRec.blob);
           previewObjectUrls.add(u);
@@ -498,16 +523,108 @@
       btn.appendChild(label);
 
       btn.addEventListener("click", async () => {
-        if (!activeTab?.id || !isTabSupported) return;
-        await chrome.tabs.sendMessage(activeTab.id, {
-          type: "CHAMELEON_APPLY_QUICK_PRESET",
-          compId: "root_page",
-          presetId: item.id
-        }).catch(() => {});
-        document.getElementById("customizationStatusText").textContent = "1 area (Entire Website)";
-        document.getElementById("btnResetSite").hidden = false;
+        if (!activeTab?.id || !isTabSupported || !context?.siteKey) return;
+        btn.disabled = true;
+        try {
+          const latestOverview = await sendMessage({
+            type: "CHAMELEON_GET_OVERVIEW",
+            siteKey: context.siteKey,
+            hostname: context.hostname
+          });
+          if (!latestOverview?.ok) {
+            if (typeof context.onError === "function") {
+              context.onError(latestOverview?.error || "Could not load current site settings.");
+            }
+            return;
+          }
+          const baseCfg = latestOverview.exactSiteConfig || {
+            siteKey: context.siteKey,
+            hostname: context.hostname,
+            matchScope: "origin",
+            enabled: true,
+            revision: 0,
+            components: {}
+          };
+          const nextCfg = JSON.parse(JSON.stringify(baseCfg));
+          nextCfg.siteKey = context.siteKey;
+          nextCfg.hostname = context.hostname;
+          nextCfg.enabled = true;
+          if (!nextCfg.components || typeof nextCfg.components !== "object") {
+            nextCfg.components = {};
+          }
+          const existingRoot = nextCfg.components.root_page;
+          if (existingRoot && typeof existingRoot === "object") {
+            const nextPlaylist = Array.isArray(existingRoot.playlist) ? [...existingRoot.playlist] : [];
+            if (!nextPlaylist.includes(item.id)) nextPlaylist.push(item.id);
+            nextCfg.components.root_page = {
+              ...existingRoot,
+              id: "root_page",
+              friendlyName: existingRoot.friendlyName || "Entire Website",
+              enabled: true,
+              locator: existingRoot.locator || { id: "root_page", isWholePage: true, label: "Entire Website", fallbackSelector: "body" },
+              playlist: nextPlaylist,
+              activeMediaId: item.id
+            };
+          } else {
+            nextCfg.components.root_page = {
+              id: "root_page",
+              friendlyName: "Entire Website",
+              enabled: true,
+              locator: { id: "root_page", isWholePage: true, label: "Entire Website", fallbackSelector: "body" },
+              renderModeOverride: null,
+              playlist: [item.id],
+              activeMediaId: item.id,
+              rotationIntervalSec: 0,
+              videoPaused: false,
+              videoMuted: true,
+              videoVolume: 35,
+              videoLoopStartSec: 0,
+              videoLoopEndSec: 0,
+              videoAudioRequestedAt: 0,
+              shuffle: false,
+              fitMode: "cover",
+              mediaZoom: 100,
+              mediaPositionX: 50,
+              mediaPositionY: 50,
+              opacity: 85,
+              brightness: 100,
+              contrast: 100,
+              saturation: 100,
+              blur: 0,
+              backdropBlurPx: 0,
+              textContrastMode: "none",
+              tintColor: "#0f172a",
+              tintOpacity: 20,
+              softenOpaqueWrappers: true
+            };
+          }
+          const saveRes = await sendMessage({
+            type: "CHAMELEON_SAVE_SITE_CONFIG",
+            siteKey: context.siteKey,
+            hostname: context.hostname,
+            siteConfig: nextCfg,
+            expectedRevision: baseCfg.revision,
+            baseComponents: baseCfg.components,
+            targetTabId: activeTab.id
+          });
+          if (!saveRes?.ok) {
+            if (typeof context.onError === "function") {
+              context.onError(saveRes?.error || "Could not apply quick wallpaper.");
+            }
+            return;
+          }
+          if (typeof context.onSiteConfigUpdated === "function") {
+            context.onSiteConfigUpdated(saveRes.siteConfig || nextCfg);
+          } else {
+            document.getElementById("customizationStatusText").textContent = "1 area (Entire Website)";
+            document.getElementById("btnResetSite").hidden = false;
+          }
+        } finally {
+          btn.disabled = false;
+        }
       });
 
+      if (renderToken !== stripRenderSeq) return;
       container.appendChild(btn);
     }
   }

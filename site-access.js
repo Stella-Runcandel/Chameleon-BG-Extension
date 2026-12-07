@@ -105,15 +105,10 @@
   }
 
   function patternCovers(grantedPattern, wantedPattern) {
-    if (grantedPattern === "<all_urls>") return true;
-    const granted = String(grantedPattern || "").match(/^(\*|https?):\/\/([^/]+)(?:\/.*)?$/i);
-    const wanted = String(wantedPattern || "").match(/^(https?):\/\/([^/]+)(?:\/.*)?$/i);
-    if (!granted || !wanted) return grantedPattern === wantedPattern;
-    const schemeOk = granted[1] === "*" || granted[1].toLowerCase() === wanted[1].toLowerCase();
-    const host = granted[2].toLowerCase();
-    const target = wanted[2].toLowerCase();
-    const hostOk = host === "*" || host === target || (host.startsWith("*.") && (target === host.slice(2) || target.endsWith(`.${host.slice(2)}`)));
-    return schemeOk && hostOk;
+    if (typeof ChameleonAccessControl !== "undefined" && typeof ChameleonAccessControl.hostPermissionPatternCovers === "function") {
+      return ChameleonAccessControl.hostPermissionPatternCovers(grantedPattern, wantedPattern);
+    }
+    return grantedPattern === wantedPattern;
   }
 
   async function hasHostPermission(pattern) {
@@ -355,6 +350,7 @@
     }
     originEl.textContent = capability.siteKey;
     if (capability.runtimeEnabled) {
+      consentCompletedThisVisit = true;
       setStatus("ChameleonBG is already enabled on this exact origin.", "success");
       requestBtn.hidden = true;
       openEditorBtn.hidden = false;
@@ -364,6 +360,7 @@
       return;
     }
     if (capability.consentAccepted) {
+      consentCompletedThisVisit = true;
       ackEl.checked = true;
       ackEl.disabled = true;
     }
@@ -388,13 +385,17 @@
   verifyBtn.addEventListener("click", onVerifyAccessClick);
   openEditorBtn.addEventListener("click", async () => {
     try {
-      await sendMessage({
+      const res = await sendMessage({
         type: "CHAMELEON_OPEN_FULL_STUDIO",
         tabId,
         siteKey: requestedSiteKey,
         section: "editor",
         startPicker: startPickerAfterAccess
       });
+      if (!res?.ok) {
+        setStatus(`Could not open the editor: ${res?.error || "No response from ChameleonBG."}`, "error");
+        return;
+      }
       window.close();
     } catch (error) {
       setStatus(`Could not open the editor: ${error?.message || String(error)}`, "error");

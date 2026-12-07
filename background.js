@@ -36,7 +36,20 @@ const DEFAULT_GLOBAL_SETTINGS = {
 };
 
 const RESTRICTED_URL_PATTERN = /^(chrome|edge|brave|about|view-source|devtools|chrome-extension|moz-extension):/i;
-const WEB_STORE_PATTERN = /^https?:\/\/(chromewebstore\.google\.com|chrome\.google\.com\/webstore|microsoftedge\.microsoft\.com\/addons)/i;
+const RESTRICTED_HOSTS = new Set([
+  "chromewebstore.google.com",
+  "addons.mozilla.org",
+  "accounts.firefox.com",
+  "support.mozilla.org",
+  "discovery.addons.firefox.com",
+  "install.mozilla.org",
+  "accounts-static.cdn.mozilla.net",
+  "addons.cdn.mozilla.net",
+  "content.cdn.mozilla.net",
+  "oauth.accounts.firefox.com",
+  "profile.accounts.firefox.com",
+  "sync.services.mozilla.com"
+]);
 const SITE_CONSENT_VERSION = ChameleonAccessControl.SITE_CONSENT_VERSION;
 const SITE_ACCESS_KEY_PREFIX = ChameleonAccessControl.SITE_ACCESS_KEY_PREFIX;
 const SITE_CONFIG_KEY_PREFIX = "siteCfg::";
@@ -47,10 +60,26 @@ const inFlightInjections = new Map();
 const PENDING_ENABLE_KEY_PREFIX = "pendingEnable::";
 const PENDING_ENABLE_TTL_MS = 2 * 60 * 1000;
 
+function isRestrictedHostnameAndPath(parsedUrl) {
+  const host = String(parsedUrl.hostname || "").toLowerCase();
+  if (RESTRICTED_HOSTS.has(host)) return true;
+  const path = String(parsedUrl.pathname || "").toLowerCase();
+  if (host === "chrome.google.com" && path.startsWith("/webstore")) return true;
+  if (host === "microsoftedge.microsoft.com" && path.startsWith("/addons")) return true;
+  return false;
+}
+
 function isInjectableUrl(url) {
   if (!url || typeof url !== "string") return false;
-  if (RESTRICTED_URL_PATTERN.test(url) || WEB_STORE_PATTERN.test(url)) return false;
-  return /^https?:\/\//i.test(url);
+  if (RESTRICTED_URL_PATTERN.test(url)) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    if (isRestrictedHostnameAndPath(parsed)) return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 function parseSupportedPageUrl(rawUrl) {
@@ -229,6 +258,7 @@ async function saveExactSiteEnabled(origin, enabled) {
 
 async function writeSiteAccess(origin, patch) {
   const key = siteAccessStorageKey(origin);
+  if (!key) throw new Error("Cannot save site access for an invalid or unsupported origin.");
   const existing = (await chrome.storage.local.get([key]))[key] || {};
   const next = {
     ...existing,
@@ -404,7 +434,7 @@ async function listSavedSites() {
     const parsed = parseSupportedPageUrl(origin);
     if (!parsed) continue;
     const components = cfg.components && typeof cfg.components === "object" ? Object.values(cfg.components) : [];
-    if (!components.length) continue;
+    if (!components.length && !cfg.themeId) continue;
     const access = all[siteAccessStorageKey(parsed.origin)] || null;
     const permissionPattern = originPermissionPatternForUrl(parsed.href);
     const browserPermissionPresent = await hasPersistentlyGrantedOriginPattern(permissionPattern);
@@ -460,6 +490,8 @@ async function captureTabSnapshotIfVisible(tabId, expectedSiteKey) {
     if (!tab || !tab.active || typeof tab.url !== "string" || !/^https?:\/\//i.test(tab.url)) return null;
     const identity = ChameleonStorageService.deriveSiteIdentity(tab.url);
     if (expectedSiteKey && identity.originKey !== expectedSiteKey) return null;
+    const runtimeState = await getSiteRuntimeState(tab.url);
+    if (!runtimeState || runtimeState.allowed !== true) return null;
     const dataUrl = await new Promise((resolve) => {
       try {
         chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 80 }, (url) => {
@@ -486,14 +518,15 @@ async function captureTabSnapshotIfVisible(tabId, expectedSiteKey) {
 // Single-instance Studio: reuse an existing Studio tab and re-target it. When the picker is
 // requested the Studio opens/stays in the background so the website tab stays in front.
 async function openOrFocusStudio({ tabId, siteKey, section, startPicker }) {
+  const targetSection = section || "editor";
   const numericTabId = Number(tabId);
-  if (Number.isInteger(numericTabId) && numericTabId > 0) {
+  if (Number.isInteger(numericTabId) && numericTabId > 0 && (targetSection === "editor" || targetSection === "preview")) {
     await captureTabSnapshotIfVisible(numericTabId, siteKey || "");
   }
   const studioBase = chrome.runtime.getURL("studio.html");
   const allTabs = await chrome.tabs.query({}).catch(() => []);
   const existing = allTabs.find((t) => typeof t.url === "string" && t.url.split(/[?#]/, 1)[0] === studioBase);
-  const params = `tabId=${encodeURIComponent(tabId || "")}&siteKey=${encodeURIComponent(siteKey || "")}&view=${encodeURIComponent(section || "editor")}`;
+  const params = `tabId=${encodeURIComponent(tabId || "")}&siteKey=${encodeURIComponent(siteKey || "")}&view=${encodeURIComponent(targetSection)}`;
   if (existing) {
     let delivered = false;
     try {
@@ -502,7 +535,7 @@ async function openOrFocusStudio({ tabId, siteKey, section, startPicker }) {
           type: "CHAMELEON_STUDIO_RETARGET",
           tabId: tabId ? Number(tabId) : null,
           siteKey: siteKey || "",
-          view: section || "editor",
+          view: targetSection,
           startPicker: startPicker === true
         }),
         new Promise((resolve) => setTimeout(() => resolve(null), 1500))
@@ -514,6 +547,9 @@ async function openOrFocusStudio({ tabId, siteKey, section, startPicker }) {
       await chrome.tabs.update(existing.id, { url: `${studioBase}?${params}${startPicker ? "&startPicker=1" : ""}`, active: !startPicker });
     } else if (!startPicker) {
       await chrome.tabs.update(existing.id, { active: true });
+    }
+    if (!startPicker && Number.isInteger(existing.windowId) && chrome.windows?.update) {
+      await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
     }
     return { studioTabId: existing.id, reused: true };
   }
@@ -566,6 +602,21 @@ async function deactivateTabRuntime(tabId, message = {}) {
   // Backward compatibility: v2.0.2 content scripts already in an open tab may not
   // know the dedicated deactivation message, but do understand settings reloads.
   try { await chrome.tabs.sendMessage(tabId, { type: "CHAMELEON_RELOAD_SETTINGS" }); } catch (_) {}
+}
+
+async function deactivateTabsForOrigin(origin, fallbackTabId, message = {}) {
+  const targetOrigin = String(origin || "").toLowerCase();
+  const tabs = await chrome.tabs.query({}).catch(() => []);
+  const tabIds = new Set();
+  if (Number.isInteger(fallbackTabId)) tabIds.add(fallbackTabId);
+  for (const t of tabs) {
+    if (!t || !Number.isInteger(t.id)) continue;
+    const u = parseSupportedPageUrl(t.url);
+    if (u && ChameleonStorageService.deriveSiteIdentity(u.href).originKey === targetOrigin) {
+      tabIds.add(t.id);
+    }
+  }
+  await Promise.all(Array.from(tabIds).map((id) => deactivateTabRuntime(id, message)));
 }
 
 function isValidSender(sender) {
@@ -624,31 +675,42 @@ async function writeGlobalAudibleSource(value) {
   }
 }
 
-async function claimGlobalAudioFocus(tabId, compId) {
-  if (!Number.isInteger(tabId) || !compId) return { granted: false };
-
-  const prevOwner = await readGlobalAudibleSource();
-  if (prevOwner && (prevOwner.tabId !== tabId || prevOwner.compId !== compId)) {
-    try {
-      await chrome.tabs.sendMessage(prevOwner.tabId, {
-        type: "CHAMELEON_YIELD_AUDIO_FOCUS",
-        compId: prevOwner.compId
-      });
-    } catch (_) {
-      // Previous tab may have closed or navigated
-    }
-  }
-
-  await writeGlobalAudibleSource({ tabId, compId });
-  return { granted: true, audibleOwner: globalAudibleSource };
+let audioFocusQueue = Promise.resolve();
+function withAudioFocusLock(fn) {
+  const next = audioFocusQueue.then(fn, fn);
+  audioFocusQueue = next.catch(() => {});
+  return next;
 }
 
-async function releaseGlobalAudioFocus(tabId, compId) {
-  const currOwner = await readGlobalAudibleSource();
-  if (currOwner && currOwner.tabId === tabId && (!compId || currOwner.compId === compId)) {
-    await writeGlobalAudibleSource(null);
-  }
-  return { released: true };
+function claimGlobalAudioFocus(tabId, compId) {
+  return withAudioFocusLock(async () => {
+    if (!Number.isInteger(tabId) || !compId) return { granted: false };
+
+    const prevOwner = await readGlobalAudibleSource();
+    if (prevOwner && (prevOwner.tabId !== tabId || prevOwner.compId !== compId)) {
+      try {
+        await chrome.tabs.sendMessage(prevOwner.tabId, {
+          type: "CHAMELEON_YIELD_AUDIO_FOCUS",
+          compId: prevOwner.compId
+        });
+      } catch (_) {
+        // Previous tab may have closed or navigated
+      }
+    }
+
+    await writeGlobalAudibleSource({ tabId, compId });
+    return { granted: true, audibleOwner: globalAudibleSource };
+  });
+}
+
+function releaseGlobalAudioFocus(tabId, compId) {
+  return withAudioFocusLock(async () => {
+    const currOwner = await readGlobalAudibleSource();
+    if (currOwner && currOwner.tabId === tabId && (!compId || currOwner.compId === compId)) {
+      await writeGlobalAudibleSource(null);
+    }
+    return { released: true };
+  });
 }
 
 function isExtensionPageSender(sender) {
@@ -738,6 +800,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 if (chrome.tabs && chrome.tabs.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
+    cachedPreviewSnapshots.delete(tabId);
     releaseGlobalAudioFocus(tabId).catch(() => {});
   });
 }
@@ -830,7 +893,7 @@ if (chrome.permissions && chrome.permissions.onRemoved) {
     const tabs = await chrome.tabs.query({});
     for (const t of tabs) {
       if (t.id) {
-        try { chrome.tabs.sendMessage(t.id, { type: "CHAMELEON_SITE_PERMISSION_REVOKED", removedOrigins }).catch(() => {}); } catch (_) {}
+        try { chrome.tabs.sendMessage(t.id, { type: "CHAMELEON_SITE_PERMISSION_REVOKED", removedOrigins: revokedOrigins }).catch(() => {}); } catch (_) {}
         // Older already-open page agents may not recognize the dedicated message.
         try { chrome.tabs.sendMessage(t.id, { type: "CHAMELEON_RELOAD_SETTINGS" }).catch(() => {}); } catch (_) {}
       }
@@ -892,9 +955,46 @@ if (chrome.runtime && chrome.runtime.onConnect) {
       }
       const inEntry = inboundSessions.get(transferId);
       if (inEntry) {
+        if (inEntry.timeoutId) clearTimeout(inEntry.timeoutId);
         inEntry.rx.dispose();
         inboundSessions.delete(transferId);
       }
+    }
+
+    const MAX_INBOUND_SESSIONS_PER_PORT = 4;
+
+    function armInboundTimeout(transferId) {
+      const inEntry = inboundSessions.get(transferId);
+      if (!inEntry) return;
+      if (inEntry.timeoutId) clearTimeout(inEntry.timeoutId);
+      inEntry.timeoutId = setTimeout(() => {
+        cleanupTransfer(transferId);
+        safePostMessage({
+          type: "UPLOAD_ERROR",
+          transferId,
+          code: "TIMEOUT",
+          error: `Media upload ${transferId} timed out waiting for data.`
+        });
+      }, ChameleonStorageService.DEFAULT_TRANSFER_TIMEOUT_MS);
+    }
+
+    async function authorizePortUpload() {
+      if (isExtensionPageSender(port.sender)) return true;
+      if (!port.sender || !port.sender.tab || port.sender.frameId !== 0 || !port.sender.url) {
+        return false;
+      }
+      const portState = await getSiteRuntimeState(port.sender.url);
+      if (isPortDisconnected || !portState || portState.allowed !== true) {
+        return false;
+      }
+      const markerKey = getLegacyPageMigrationKeyForSender(port.sender);
+      const markerStored = await chrome.storage.local.get([markerKey]);
+      if (isPortDisconnected) return false;
+      const migration = markerStored[markerKey] || null;
+      if (migration && (migration.completed === true || migration.status === "completed")) {
+        return false;
+      }
+      return true;
     }
 
     function armSessionTimeout(transferId) {
@@ -942,22 +1042,30 @@ if (chrome.runtime && chrome.runtime.onConnect) {
       if (msg.type === "TRANSFER_REQUEST") {
         if (!transferId || !msg.mediaId) return;
         try {
-          // Page-side requesters must belong to an authorized, enabled site.
+          // Page-side requesters must belong to an authorized, enabled top-level site.
           if (!isExtensionPageSender(port.sender)) {
-            const portState = port.sender && port.sender.url ? await getSiteRuntimeState(port.sender.url) : null;
+            if (!port.sender || !port.sender.tab || port.sender.frameId !== 0 || !port.sender.url) {
+              safePostMessage({ type: "TRANSFER_ERROR", transferId, code: "FORBIDDEN", error: "Media access requires a top-level page." });
+              return;
+            }
+            const portState = await getSiteRuntimeState(port.sender.url);
+            if (isPortDisconnected) return;
             if (!portState || !portState.allowed) {
               safePostMessage({ type: "TRANSFER_ERROR", transferId, code: "FORBIDDEN", error: "Media access is not enabled for this site." });
               return;
             }
             const assignment = await ChameleonStorageService.getSiteConfigForTarget(chrome.storage.local, port.sender.url);
+            if (isPortDisconnected) return;
             if (!ChameleonAccessControl.isMediaAssignedToSite(assignment?.siteConfig, String(msg.mediaId))) {
               safePostMessage({ type: "TRANSFER_ERROR", transferId, code: "FORBIDDEN", error: "This media is not assigned to this site." });
               return;
             }
           }
           const stored = await chrome.storage.local.get(["globalSettings"]);
+          if (isPortDisconnected) return;
           const maxMediaSizeBytes = stored.globalSettings?.maxMediaSizeBytes || DEFAULT_GLOBAL_SETTINGS.maxMediaSizeBytes;
           const record = await ChameleonStorageService.getMediaRecordWithBlob(String(msg.mediaId));
+          if (isPortDisconnected) return;
 
           if (!record) {
             safePostMessage({
@@ -988,11 +1096,16 @@ if (chrome.runtime && chrome.runtime.onConnect) {
             return;
           }
 
+          cleanupTransfer(transferId);
           const session = ChameleonStorageService.createBoundedBlobSenderSession(record, {
             transferId,
             chunkSizeBytes: msg.chunkSizeBytes || ChameleonStorageService.DEFAULT_CHUNK_SIZE_BYTES,
             maxMediaSizeBytes
           });
+          if (isPortDisconnected) {
+            session.cancel();
+            return;
+          }
 
           outboundSessions.set(transferId, {
             session,
@@ -1043,8 +1156,34 @@ if (chrome.runtime && chrome.runtime.onConnect) {
           transferId
         });
       } else if (msg.type === "UPLOAD_INIT") {
+        if (!transferId) return;
         try {
+          const isExtSender = isExtensionPageSender(port.sender);
+          const allowed = await authorizePortUpload();
+          if (isPortDisconnected) return;
+          if (!allowed) {
+            safePostMessage({
+              type: "UPLOAD_ERROR",
+              transferId,
+              code: "FORBIDDEN",
+              error: "Media upload is not permitted from this context."
+            });
+            return;
+          }
+
+          cleanupTransfer(transferId);
+          if (inboundSessions.size >= MAX_INBOUND_SESSIONS_PER_PORT) {
+            safePostMessage({
+              type: "UPLOAD_ERROR",
+              transferId,
+              code: "TOO_MANY_SESSIONS",
+              error: "Too many concurrent uploads on this port."
+            });
+            return;
+          }
+
           const stored = await chrome.storage.local.get(["globalSettings"]);
+          if (isPortDisconnected) return;
           const maxMediaSizeBytes = stored.globalSettings?.maxMediaSizeBytes || DEFAULT_GLOBAL_SETTINGS.maxMediaSizeBytes;
           const incomingId = String(msg.metadata?.id || "").trim();
 
@@ -1053,14 +1192,22 @@ if (chrome.runtime && chrome.runtime.onConnect) {
           // the extension-owned record. This makes retries idempotent and protects newer media.
           if (incomingId) {
             const existingRecord = await ChameleonStorageService.getMediaRecordWithBlob(incomingId);
+            if (isPortDisconnected) return;
             if (existingRecord) {
-              safePostMessage({ type: "UPLOAD_COMPLETE", transferId, skippedExisting: true });
+              safePostMessage(isExtSender
+                ? { type: "UPLOAD_COMPLETE", transferId, skippedExisting: true }
+                : { type: "UPLOAD_COMPLETE", transferId });
               return;
             }
           }
 
           const rx = ChameleonStorageService.createBoundedBlobReceiverSession(msg, { maxMediaSizeBytes });
-          inboundSessions.set(transferId, { rx, meta: msg.metadata || {} });
+          if (isPortDisconnected) {
+            rx.dispose();
+            return;
+          }
+          inboundSessions.set(transferId, { rx, meta: msg.metadata || {}, maxMediaSizeBytes, timeoutId: null });
+          armInboundTimeout(transferId);
           safePostMessage({ type: "UPLOAD_READY", transferId });
         } catch (err) {
           cleanupTransfer(transferId);
@@ -1070,6 +1217,7 @@ if (chrome.runtime && chrome.runtime.onConnect) {
         const inEntry = inboundSessions.get(transferId);
         if (!inEntry) return;
         try {
+          armInboundTimeout(transferId);
           const ack = inEntry.rx.acceptChunkPacket(msg);
           safePostMessage({
             type: "UPLOAD_ACK",
@@ -1088,16 +1236,32 @@ if (chrome.runtime && chrome.runtime.onConnect) {
         const inEntry = inboundSessions.get(transferId);
         if (!inEntry) return;
         try {
+          const allowed = await authorizePortUpload();
+          if (isPortDisconnected) return;
+          if (!allowed) {
+            cleanupTransfer(transferId);
+            safePostMessage({
+              type: "UPLOAD_ERROR",
+              transferId,
+              code: "FORBIDDEN",
+              error: "Media upload is not permitted from this context."
+            });
+            return;
+          }
           const finalized = inEntry.rx.finalize(msg.checksum);
-          inboundSessions.delete(transferId);
+          const meta = inEntry.meta;
+          const maxMediaSizeBytes = inEntry.maxMediaSizeBytes;
+          cleanupTransfer(transferId);
           const imported = await ChameleonStorageService.importMediaItem(finalized.blob, {
-            id: inEntry.meta.id,
-            name: inEntry.meta.name || "Migrated Media",
+            id: meta.id,
+            name: meta.name || "Migrated Media",
             mimeType: finalized.blob.type,
+            maxMediaSizeBytes,
             convertToWebP: false,
             preserveOriginal: false,
             skipMetadataProbe: true
           });
+          if (isPortDisconnected) return;
           safePostMessage({
             type: "UPLOAD_COMPLETE",
             transferId,
@@ -1181,7 +1345,9 @@ async function handleRuntimeMessage(message, sender) {
 
     case "CHAMELEON_LEGACY_MEDIA_MIGRATION_MARK": {
       const markerKey = getLegacyPageMigrationKeyForSender(sender);
-      const requestedStatus = String(message.status || "retryable-failure");
+      const allowedStatuses = new Set(["complete", "no-legacy-db", "no-legacy-store", "no-legacy-records", "retryable-failure"]);
+      const rawStatus = String(message.status || "retryable-failure");
+      const requestedStatus = allowedStatuses.has(rawStatus) ? rawStatus : "retryable-failure";
       const successfulStatuses = new Set(["complete", "no-legacy-db", "no-legacy-store", "no-legacy-records"]);
       const completed = message.completed === true && successfulStatuses.has(requestedStatus);
       const current = (await chrome.storage.local.get([markerKey]))[markerKey] || {};
@@ -1202,9 +1368,19 @@ async function handleRuntimeMessage(message, sender) {
     }
 
     case "CHAMELEON_UPDATE_BADGE": {
-      const count = Math.max(0, Number(message.count) || 0);
-      const tabId = sender.tab ? sender.tab.id : message.tabId;
-      if (tabId && chrome.action) {
+      if (!isExtensionPageSender(sender)) {
+        if (!sender || !sender.tab || !Number.isInteger(sender.tab.id) || sender.frameId !== 0 || !sender.url) {
+          throw new Error("Badge updates from webpages require a top-level tab.");
+        }
+        const runtimeState = await getSiteRuntimeState(sender.url);
+        if (!runtimeState || runtimeState.allowed !== true) {
+          throw new Error("ChameleonBG site access is not enabled for this page.");
+        }
+      }
+      const rawCount = Number(message.count);
+      const count = Number.isFinite(rawCount) ? Math.max(0, Math.floor(rawCount)) : 0;
+      const tabId = (sender.tab && Number.isInteger(sender.tab.id)) ? sender.tab.id : Number(message.tabId);
+      if (Number.isInteger(tabId) && chrome.action) {
         await chrome.action.setBadgeText({
           tabId,
           text: count > 0 ? String(count) : ""
@@ -1241,6 +1417,9 @@ async function handleRuntimeMessage(message, sender) {
       await chrome.storage.local.set({
         [`${PENDING_ENABLE_KEY_PREFIX}${target.origin}`]: { origin: target.origin, tabId: target.tab.id, createdAt: Date.now() }
       });
+      if (await hasPersistentlyGrantedOriginPattern(target.permissionPattern)) {
+        await completePendingEnables().catch(() => {});
+      }
       return { pending: true, origin: target.origin };
     }
 
@@ -1324,6 +1503,16 @@ async function handleRuntimeMessage(message, sender) {
       const importRes = await ChameleonStorageService.importBackupData(chrome.storage.local, message.backup, {
         mode: message.mode === "replace" ? "replace" : "merge"
       });
+      const tabs = await chrome.tabs.query({}).catch(() => []);
+      for (const t of tabs) {
+        if (!t || !Number.isInteger(t.id) || !isInjectableUrl(t.url)) continue;
+        const state = await getSiteRuntimeState(t.url);
+        if (state.allowed) {
+          chrome.tabs.sendMessage(t.id, { type: "CHAMELEON_RELOAD_SETTINGS" }).catch(() => {});
+        } else {
+          await deactivateTabRuntime(t.id, { origin: state.origin || null });
+        }
+      }
       return { ...importRes, sites: await listSavedSites() };
     }
 
@@ -1332,6 +1521,15 @@ async function handleRuntimeMessage(message, sender) {
         throw new Error("Clearing all data requires explicit confirmation.");
       }
       const clearRes = await ChameleonStorageService.clearAllChameleonData(chrome.storage.local);
+      cachedPreviewSnapshots.clear();
+      await writeGlobalAudibleSource(null);
+      startupMigrationPromise = null;
+      const tabs = await chrome.tabs.query({}).catch(() => []);
+      await Promise.all(
+        tabs
+          .filter((t) => t && Number.isInteger(t.id) && isInjectableUrl(t.url))
+          .map((t) => deactivateTabRuntime(t.id, { clearedAllData: true }))
+      );
       return { ...clearRes, sites: [] };
     }
 
@@ -1360,7 +1558,7 @@ async function handleRuntimeMessage(message, sender) {
       const target = await requestTargetTabForPopup(message, sender);
       await writeSiteAccess(target.origin, { enabled: false, disabledAt: Date.now(), disabledReason: "user" });
       const profile = await saveExactSiteEnabled(target.origin, false);
-      await deactivateTabRuntime(target.tab.id, { origin: target.origin, userInitiated: true });
+      await deactivateTabsForOrigin(target.origin, target.tab.id, { origin: target.origin, userInitiated: true });
       return { enabled: false, siteKey: target.origin, siteConfig: profile };
     }
 
@@ -1370,7 +1568,7 @@ async function handleRuntimeMessage(message, sender) {
       if (permissionStillGranted) throw new Error("Browser permission is still granted, possibly through a broader host grant. Remove it in the browser's extension site-access settings first.");
       await writeSiteAccess(target.origin, { enabled: false, consentVersion: 0, consentAcceptedAt: null, hostPermissionGrantedAt: null, disabledReason: "permission-revoked", revokedAt: Date.now() });
       const profile = await saveExactSiteEnabled(target.origin, false);
-      await deactivateTabRuntime(target.tab.id, { origin: target.origin, permissionRevoked: true });
+      await deactivateTabsForOrigin(target.origin, target.tab.id, { origin: target.origin, permissionRevoked: true });
       return { enabled: false, permissionGranted: false, siteKey: target.origin, siteConfig: profile };
     }
 
@@ -1388,7 +1586,8 @@ async function handleRuntimeMessage(message, sender) {
       const identity = ChameleonStorageService.deriveSiteIdentity(targetRef);
       const exactKey = siteConfigStorageKey(identity.originKey);
       const accessKey = siteAccessStorageKey(identity.originKey);
-      const exactFetch = await chrome.storage.local.get([exactKey, accessKey]);
+      const fetchKeys = accessKey ? [exactKey, accessKey] : [exactKey];
+      const exactFetch = await chrome.storage.local.get(fetchKeys);
       const resolvedSite = await ChameleonStorageService.getSiteConfigForTarget(chrome.storage.local, targetRef);
       const state = await getSiteRuntimeState(/^https?:\/\//i.test(String(targetRef)) ? String(targetRef) : identity.originKey);
       if (!isPrivileged) {
@@ -1397,7 +1596,7 @@ async function handleRuntimeMessage(message, sender) {
           siteKey: resolvedSite.siteKey,
           hostnameConfig: resolvedSite.siteConfig,
           exactSiteConfig: resolvedSite.domainTheme ? resolvedSite.siteConfig : (exactFetch[exactKey] || null),
-          siteAccess: exactFetch[accessKey] || null,
+          siteAccess: accessKey ? (exactFetch[accessKey] || null) : null,
           siteRuntimeState: state,
           storageStats: null,
           mediaItems: []
@@ -1415,7 +1614,7 @@ async function handleRuntimeMessage(message, sender) {
         siteKey: resolvedSite.siteKey,
         hostnameConfig: resolvedSite.siteConfig,
         exactSiteConfig: exactFetch[exactKey] || null,
-        siteAccess: exactFetch[accessKey] || null,
+        siteAccess: accessKey ? (exactFetch[accessKey] || null) : null,
         siteRuntimeState: state,
         storageStats: stats,
         mediaItems
@@ -1448,27 +1647,97 @@ async function handleRuntimeMessage(message, sender) {
     }
 
     case "CHAMELEON_SAVE_SITE_CONFIG": {
+      const isExtSender = isExtensionPageSender(sender);
       let targetKey = String(message.siteKey || message.origin || message.hostname || "").trim();
-      if (!isExtensionPageSender(sender)) {
+      let incomingSiteConfig = message.siteConfig;
+      let targetTabId = isExtSender ? (message.targetTabId || null) : null;
+      const forceOverwrite = isExtSender && Boolean(message.forceOverwrite);
+
+      if (!isExtSender) {
         // A page content script may only save the profile of its own exact origin.
         const senderUrl = parseSupportedPageUrl(sender && sender.url);
-        if (!senderUrl || !sender.tab || sender.frameId !== 0) throw new Error("Site config saves must come from a top-level page.");
-        const senderKey = ChameleonStorageService.deriveSiteIdentity(senderUrl.href).originKey;
+        if (!senderUrl || !sender.tab || !Number.isInteger(sender.tab.id) || sender.frameId !== 0) {
+          throw new Error("Site config saves must come from a top-level page.");
+        }
+        const senderIdentity = ChameleonStorageService.deriveSiteIdentity(senderUrl.href);
+        const senderKey = senderIdentity.originKey;
         if (targetKey && targetKey !== senderKey) throw new Error("Site config save did not match the sending page.");
         const runtimeState = await getSiteRuntimeState(senderUrl.href);
         if (!runtimeState.allowed) throw new Error("ChameleonBG site access is not enabled for this page.");
         targetKey = senderKey;
+        targetTabId = sender.tab.id;
+
+        const storedExact = runtimeState.siteConfig || null;
+        const resolvedSite = await ChameleonStorageService.getSiteConfigForTarget(chrome.storage.local, senderUrl.href);
+        if (incomingSiteConfig !== null) {
+          if (!incomingSiteConfig || typeof incomingSiteConfig !== "object" || Array.isArray(incomingSiteConfig)) {
+            throw new Error("Invalid siteConfig payload.");
+          }
+          const comps = incomingSiteConfig.components;
+          if (comps !== undefined && (comps === null || typeof comps !== "object" || Array.isArray(comps))) {
+            throw new Error("Invalid siteConfig.components payload.");
+          }
+          const builtinPresetIds = new Set((ChameleonStorageService.BUILTIN_PRESETS || []).map((p) => p.id));
+          const allowedMediaIds = new Set();
+          const collectMedia = (comp) => {
+            if (!comp || typeof comp !== "object") return;
+            if (typeof comp.activeMediaId === "string" && comp.activeMediaId) {
+              allowedMediaIds.add(comp.activeMediaId);
+            }
+            if (Array.isArray(comp.playlist)) {
+              for (const mid of comp.playlist) {
+                if (typeof mid === "string" && mid) allowedMediaIds.add(mid);
+              }
+            }
+          };
+          for (const comp of Object.values(storedExact?.components || {})) collectMedia(comp);
+          for (const comp of Object.values(resolvedSite?.siteConfig?.components || {})) collectMedia(comp);
+          if (resolvedSite?.domainTheme?.defaultMedia) {
+            const dm = resolvedSite.domainTheme.defaultMedia;
+            if (typeof dm.mediaId === "string" && dm.mediaId) allowedMediaIds.add(dm.mediaId);
+            if (Array.isArray(dm.playlist)) {
+              for (const mid of dm.playlist) {
+                if (typeof mid === "string" && mid) allowedMediaIds.add(mid);
+              }
+            }
+          }
+          const isAllowedMediaId = (mid) => typeof mid === "string" && mid.length > 0 && (builtinPresetIds.has(mid) || allowedMediaIds.has(mid));
+          for (const comp of Object.values(comps || {})) {
+            if (!comp || typeof comp !== "object") continue;
+            if (comp.activeMediaId !== undefined && comp.activeMediaId !== null && comp.activeMediaId !== "") {
+              if (!isAllowedMediaId(comp.activeMediaId)) {
+                throw new Error("Content scripts may only reference media already assigned to this site or built-in presets.");
+              }
+            }
+            if (comp.playlist !== undefined && comp.playlist !== null) {
+              if (!Array.isArray(comp.playlist)) throw new Error("Invalid component playlist.");
+              for (const mid of comp.playlist) {
+                if (mid === undefined || mid === null || mid === "") continue;
+                if (!isAllowedMediaId(mid)) {
+                  throw new Error("Content scripts may only reference media already assigned to this site or built-in presets.");
+                }
+              }
+            }
+          }
+          incomingSiteConfig = {
+            ...incomingSiteConfig,
+            siteKey: targetKey,
+            hostname: senderIdentity.hostname,
+            matchScope: storedExact?.matchScope || "origin",
+            themeId: storedExact?.themeId !== undefined ? storedExact.themeId : null
+          };
+        }
       }
       if (!targetKey) throw new Error("Missing siteKey or origin.");
 
       const saveResult = await ChameleonStorageService.saveSiteConfigConflictSafe(
         chrome.storage.local,
         targetKey,
-        message.siteConfig,
+        incomingSiteConfig,
         {
           expectedRevision: message.expectedRevision,
           baseComponents: message.baseComponents,
-          forceOverwrite: Boolean(message.forceOverwrite)
+          forceOverwrite
         }
       );
 
@@ -1485,12 +1754,15 @@ async function handleRuntimeMessage(message, sender) {
       }
 
       const notifiedTabIds = new Set();
-      if (message.targetTabId) {
-        notifiedTabIds.add(Number(message.targetTabId));
-        chrome.tabs.sendMessage(message.targetTabId, {
-          type: "CHAMELEON_RELOAD_SETTINGS",
-          siteConfig: saveResult.siteConfig
-        }).catch(() => {});
+      if (targetTabId) {
+        const numericTargetTabId = Number(targetTabId);
+        if (Number.isInteger(numericTargetTabId)) {
+          notifiedTabIds.add(numericTargetTabId);
+          chrome.tabs.sendMessage(numericTargetTabId, {
+            type: "CHAMELEON_RELOAD_SETTINGS",
+            siteConfig: saveResult.siteConfig
+          }).catch(() => {});
+        }
       }
       const openTabs = await chrome.tabs.query({}).catch(() => []);
       for (const t of openTabs) {
@@ -1532,10 +1804,29 @@ async function handleRuntimeMessage(message, sender) {
     }
 
     case "CHAMELEON_OPEN_FULL_STUDIO": {
-      const targetTabId = message.tabId || (sender.tab ? sender.tab.id : null);
-      const targetSiteKey = message.siteKey || message.origin || message.hostname || "";
-      const viewTab = message.section || "editor";
-      if (viewTab === "editor" && targetTabId) {
+      const allowedSections = new Set(["editor", "preview", "dom3d", "library", "websites", "settings"]);
+      const rawSection = message.section === undefined || message.section === null || message.section === ""
+        ? "editor"
+        : String(message.section);
+      if (!allowedSections.has(rawSection)) {
+        throw new Error("Invalid Studio section requested.");
+      }
+      const viewTab = rawSection;
+      let targetTabId = message.tabId || (sender.tab ? sender.tab.id : null);
+      let targetSiteKey = message.siteKey || message.origin || message.hostname || "";
+      if (!isExtensionPageSender(sender)) {
+        if (!sender || !sender.tab || !Number.isInteger(sender.tab.id) || sender.frameId !== 0 || !sender.url) {
+          throw new Error("Opening Studio from a webpage requires a top-level tab.");
+        }
+        const senderUrl = parseSupportedPageUrl(sender.url);
+        if (!senderUrl) throw new Error("Unsupported page origin.");
+        const state = await getSiteRuntimeState(senderUrl.href);
+        if (!state || state.allowed !== true) {
+          throw new Error(state?.reason || "Enable ChameleonBG for this site from the popup before opening Studio.");
+        }
+        targetTabId = sender.tab.id;
+        targetSiteKey = ChameleonStorageService.deriveSiteIdentity(senderUrl.href).originKey;
+      } else if ((viewTab === "editor" || viewTab === "preview" || viewTab === "dom3d") && targetTabId) {
         const target = await chrome.tabs.get(Number(targetTabId)).catch(() => null);
         const state = target ? await getSiteRuntimeState(target.url) : null;
         if (!state || !state.allowed) throw new Error(state?.reason || "Enable ChameleonBG for this site from the popup before opening the live editor.");
@@ -1715,12 +2006,30 @@ async function handleRuntimeMessage(message, sender) {
     }
 
     case "CHAMELEON_CLAIM_AUDIO_FOCUS": {
+      if (!isExtensionPageSender(sender)) {
+        if (!sender || !sender.tab || !Number.isInteger(sender.tab.id) || sender.frameId !== 0 || !sender.url) {
+          throw new Error("Audio focus claims from webpages require a top-level tab.");
+        }
+        const runtimeState = await getSiteRuntimeState(sender.url);
+        if (!runtimeState || runtimeState.allowed !== true) {
+          throw new Error("ChameleonBG site access is not enabled for this page.");
+        }
+      }
       const tabId = (sender && sender.tab) ? sender.tab.id : Number(message.tabId);
       const compId = typeof message.compId === "string" ? message.compId : "";
       return await claimGlobalAudioFocus(tabId, compId);
     }
 
     case "CHAMELEON_RELEASE_AUDIO_FOCUS": {
+      if (!isExtensionPageSender(sender)) {
+        if (!sender || !sender.tab || !Number.isInteger(sender.tab.id) || sender.frameId !== 0 || !sender.url) {
+          throw new Error("Audio focus releases from webpages require a top-level tab.");
+        }
+        const runtimeState = await getSiteRuntimeState(sender.url);
+        if (!runtimeState || runtimeState.allowed !== true) {
+          throw new Error("ChameleonBG site access is not enabled for this page.");
+        }
+      }
       const tabId = (sender && sender.tab) ? sender.tab.id : Number(message.tabId);
       const compId = typeof message.compId === "string" ? message.compId : "";
       return await releaseGlobalAudioFocus(tabId, compId);
