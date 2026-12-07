@@ -28,13 +28,14 @@ try:
     from selenium.webdriver.chrome.options import Options
     from selenium.webdriver.common.by import By
     from selenium.webdriver.common.keys import Keys
-    from selenium.webdriver.support.ui import WebDriverWait
+    from selenium.webdriver.support.ui import Select, WebDriverWait
     SELENIUM_IMPORT_ERROR = None
 except ImportError as exc:
     webdriver = None
     Options = None
     By = None
     Keys = None
+    Select = None
     WebDriverWait = None
     SELENIUM_IMPORT_ERROR = str(exc)
 
@@ -110,7 +111,6 @@ def run_tier2_and_tier3_browser_tests():
     driver = webdriver.Chrome(options=opts)
     driver.set_script_timeout(30)
     driver.set_window_size(1440, 900)
-    driver.get(f"{origin_a}/tests/test_runner.html")
     tier2_report = None
     extension_id = None
     extension_origin = None
@@ -158,6 +158,9 @@ def run_tier2_and_tier3_browser_tests():
                 "failedCount": 0,
                 "reason": "This archive is Firefox-specific (background.scripts without background.service_worker). Chromium --load-extension cannot verify the Firefox package; use the documented Firefox about:debugging manual checklist or a Firefox-specific automation runner."
             }
+
+        extension_id = discover_extension_id(driver)
+        extension_origin = f"chrome-extension://{extension_id}"
 
         # Tier 3 — E2E 1: Verify the real extension does not inject without per-site consent + host permission.
         # In particular, a saved config and even a stale consent record must not bypass a missing host grant.
@@ -259,7 +262,14 @@ def run_tier2_and_tier3_browser_tests():
             left_panel = driver.find_element(By.CSS_SELECTOR, ".panel-left")
             center_panel = driver.find_element(By.CSS_SELECTOR, ".panel-center")
             right_panel = driver.find_element(By.CSS_SELECTOR, ".panel-right")
-            assert left_panel.is_displayed() and center_panel.is_displayed() and right_panel.is_displayed()
+            side_tabs = driver.find_element(By.CSS_SELECTOR, ".editor-side-tabs")
+            assert side_tabs.is_displayed() and center_panel.is_displayed() and right_panel.is_displayed()
+            assert not left_panel.is_displayed(), "All Areas sidebar tab should start hidden behind Customize tab"
+
+            driver.find_element(By.ID, "editorTabAreas").click()
+            WebDriverWait(driver, 3).until(lambda d: left_panel.is_displayed() and not right_panel.is_displayed())
+            driver.find_element(By.ID, "editorTabAppearance").click()
+            WebDriverWait(driver, 3).until(lambda d: right_panel.is_displayed() and not left_panel.is_displayed())
 
             map_regions = driver.find_elements(By.CSS_SELECTOR, ".map-tree-row")
             assert len(map_regions) >= 4, "Structured component tree should contain the page root and detected regions"
@@ -271,7 +281,7 @@ def run_tier2_and_tier3_browser_tests():
             # Open the staged multi-select picker, verify repeat-click deselection, explicit OK, Undo, and Cancel.
             driver.find_element(By.ID, "btnOpenEditorMediaPicker").click()
             WebDriverWait(driver, 5).until(lambda d: d.find_element(By.ID, "editorMediaPickerDialog").get_attribute("open") is not None)
-            mode_select = driver.find_element(By.ID, "pickerAssignmentMode")
+            mode_select = Select(driver.find_element(By.ID, "pickerAssignmentMode"))
             mode_select.select_by_value("playlist")
             select_btns = WebDriverWait(driver, 5).until(lambda d: d.find_elements(By.CSS_SELECTOR, "#studioMediaGrid .btn-picker-select"))
             assert len(select_btns) >= 2, "Picker should render selectable media cards and built-in presets"
@@ -286,27 +296,31 @@ def run_tier2_and_tier3_browser_tests():
             driver.find_elements(By.CSS_SELECTOR, "#studioMediaGrid .btn-picker-select")[0].click()
             assert driver.find_element(By.ID, "pickerSelectionCount").text == "2 selected"
             driver.find_element(By.ID, "btnConfirmEditorMediaPicker").click()
-            time.sleep(0.1)
-            assert driver.find_element(By.ID, "draftStatusLabel").text == "Unsaved Preview"
+            time.sleep(0.05)
+            status_text = driver.find_element(By.ID, "draftStatusLabel").text
+            assert status_text in ("Auto-saving…", "Auto-saved"), f"Expected Auto-Save status, got '{status_text}'"
+            WebDriverWait(driver, 5).until(lambda d: d.find_element(By.ID, "draftStatusLabel").text == "Auto-saved")
+            assert driver.find_element(By.ID, "playlistCountTag").text == "2 items"
 
             undo_btn = driver.find_element(By.ID, "btnStudioUndo")
             assert undo_btn.is_enabled()
             undo_btn.click()
-            time.sleep(0.1)
-            assert driver.find_element(By.ID, "draftStatusLabel").text == "All Changes Saved"
+            WebDriverWait(driver, 5).until(lambda d: d.find_element(By.ID, "draftStatusLabel").text == "Auto-saved")
+            assert driver.find_element(By.ID, "playlistCountTag").text == "0 items"
 
             driver.find_element(By.ID, "btnOpenEditorMediaPicker").click()
             WebDriverWait(driver, 5).until(lambda d: d.find_element(By.ID, "editorMediaPickerDialog").get_attribute("open") is not None)
             driver.find_elements(By.CSS_SELECTOR, "#studioMediaGrid .btn-picker-select")[0].click()
             driver.find_element(By.ID, "btnCancelEditorMediaPicker").click()
             time.sleep(0.1)
-            assert driver.find_element(By.ID, "draftStatusLabel").text == "All Changes Saved", "Cancel must not apply the staged selection"
+            assert driver.find_element(By.ID, "draftStatusLabel").text == "Auto-saved", "Cancel must not apply the staged selection"
+            assert driver.find_element(By.ID, "playlistCountTag").text == "0 items", "Cancel must leave assigned playlist untouched"
 
             # Verify responsive layout at 940x700
             driver.set_window_size(940, 700)
             time.sleep(0.15)
-            assert left_panel.is_displayed() and center_panel.is_displayed() and right_panel.is_displayed()
-            return "3-panel Studio structured-tree keyboard selection, on-demand media assignment, Undo, and responsive 940×700 layout verified"
+            assert side_tabs.is_displayed() and center_panel.is_displayed() and right_panel.is_displayed()
+            return "Tabbed Studio sidebar, structured-tree keyboard selection, on-demand picker, Auto-Save, Undo, and responsive 940×700 layout verified"
 
         record_e2e("E2E-3", "Structured Visual Studio workflow, on-demand picker, keyboard navigation & Undo/Discard", e2e_studio_workflow)
 
@@ -315,6 +329,8 @@ def run_tier2_and_tier3_browser_tests():
             driver.set_window_size(1440, 900)
             driver.get(f"{extension_origin}/studio.html?siteKey={quote(origin_a, safe='')}")
             time.sleep(0.3)
+            driver.find_element(By.ID, "btnOpenEditorMediaPicker").click()
+            WebDriverWait(driver, 5).until(lambda d: d.find_element(By.ID, "editorMediaPickerDialog").get_attribute("open") is not None)
 
             res = driver.execute_async_script("""
               const done = arguments[arguments.length - 1];
@@ -332,12 +348,12 @@ def run_tier2_and_tier3_browser_tests():
                   mimeType: 'image/png',
                   convertToWebP: false
                 });
-                // Trigger media library re-render via search input event
+                // Trigger media picker grid re-render via search input event
                 const input = document.getElementById('mediaSearchInput');
                 input.dispatchEvent(new Event('input'));
-                await new Promise((r) => setTimeout(r, 150));
-                const titles = Array.from(document.querySelectorAll('.media-card-title')).map((el) => el.textContent);
-                const injectedImgs = document.querySelectorAll('.media-card-title img, .media-card-title script');
+                await new Promise((r) => setTimeout(r, 250));
+                const titles = Array.from(document.querySelectorAll('#studioMediaGrid .media-card-title')).map((el) => el.textContent);
+                const injectedImgs = document.querySelectorAll('#studioMediaGrid .media-card-title img, #studioMediaGrid .media-card-title script');
                 done({
                   xssTriggered: window.__studioXssTriggered,
                   hasLiteralTitle: titles.some((t) => t.includes('<img src=x')),

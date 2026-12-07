@@ -433,9 +433,12 @@
 
       layers[0].isIntersecting = false;
       await renderer.rebalanceActiveVideos();
-      assert(layers[0].videoUnloaded === true, "Off-screen video 1 must unload its source");
+      const offscreenDiag = renderer.getDiagnostics().activeLayers.find((d) => d.compId === layers[0].compId);
+      assert(layers[0].videoEl.paused === true && layers[0].videoState === "paused", "Off-screen video 1 must be paused");
+      assert(!offscreenDiag || offscreenDiag.isPlaying === false, "Off-screen video 1 diagnostics must report not playing");
+      assert(layers[0].videoUnloaded === false && layers[0].videoEl.src.startsWith("blob:"), "Off-screen video 1 must preserve its blob source and playback position without unloading");
       assert(layers[2].videoUnloaded === false && layers[2].videoEl.src.startsWith("blob:"), "Video 3 must restore its blob source");
-      return "Max 2 active videos enforced; off-screen source unloaded and restored";
+      return "Max 2 active videos enforced; off-screen video paused with source preserved and video 3 restored";
     });
 
     // -----------------------------------------------------------------------
