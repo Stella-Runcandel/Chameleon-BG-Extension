@@ -113,15 +113,18 @@
     // Winding / cross-product test for convex projected 2D quad [p0, p1, p2, p3]
     let pos = 0;
     let neg = 0;
+    let twiceArea = 0;
     for (let i = 0; i < 4; i++) {
       const a = pts[i];
       const b = pts[(i + 1) % 4];
+      twiceArea += a.x * b.y - b.x * a.y;
       const cross = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
       if (cross > 0) pos++;
       else if (cross < 0) neg++;
       if (pos > 0 && neg > 0) return false;
     }
-    return true;
+    if (Math.abs(twiceArea) < 1e-3) return false;
+    return pos > 0 || neg > 0;
   }
 
   function formatModeLabel(suitability) {
@@ -168,6 +171,8 @@
     let canvasWidth = 800;
     let canvasHeight = 520;
     let captureInFlight = false;
+    let captureRequestSeq = 0;
+    let lastTooltipUid = null;
 
     function getEl(id) {
       return document.getElementById(id);
@@ -535,24 +540,28 @@
       if (!tip) return;
       if (!node || isDragging) {
         tip.hidden = true;
+        lastTooltipUid = null;
         return;
       }
       tip.hidden = false;
-      tip.replaceChildren();
+      if (node.uid !== lastTooltipUid) {
+        lastTooltipUid = node.uid;
+        tip.replaceChildren();
 
-      const selEl = document.createElement("strong");
-      selEl.className = "dom3d-tip-selector";
-      selEl.textContent = node.selector || `<${node.tag}>`;
+        const selEl = document.createElement("strong");
+        selEl.className = "dom3d-tip-selector";
+        selEl.textContent = node.selector || `<${node.tag}>`;
 
-      const metaEl = document.createElement("span");
-      metaEl.className = "dom3d-tip-meta";
-      metaEl.textContent = `${node.rect?.width || 0}×${node.rect?.height || 0}px • Depth ${node.depth}`;
+        const metaEl = document.createElement("span");
+        metaEl.className = "dom3d-tip-meta";
+        metaEl.textContent = `${node.rect?.width || 0}×${node.rect?.height || 0}px • Depth ${node.depth}`;
 
-      const suitEl = document.createElement("span");
-      suitEl.className = `dom3d-tip-badge ${node.suitability?.suitable ? "is-suitable" : "is-unsuitable"}`;
-      suitEl.textContent = formatModeLabel(node.suitability);
+        const suitEl = document.createElement("span");
+        suitEl.className = `dom3d-tip-badge ${node.suitability?.suitable ? "is-suitable" : "is-unsuitable"}`;
+        suitEl.textContent = formatModeLabel(node.suitability);
 
-      tip.append(selEl, metaEl, suitEl);
+        tip.append(selEl, metaEl, suitEl);
+      }
 
       const left = clamp(localX + 16, 10, Math.max(10, canvasWidth - 250));
       const top = clamp(localY + 14, 10, Math.max(10, canvasHeight - 84));
@@ -732,6 +741,7 @@
     async function refreshSnapshot() {
       if (captureInFlight || !bridge?.captureSnapshot) return;
       captureInFlight = true;
+      const reqSeq = ++captureRequestSeq;
       const btnRefresh = getEl("btnDom3dRefresh");
       if (btnRefresh) {
         btnRefresh.disabled = true;
@@ -741,8 +751,10 @@
 
       try {
         const res = await bridge.captureSnapshot({ maxNodes: 340 });
+        if (reqSeq !== captureRequestSeq) return;
         if (!res || res.ok === false || !Array.isArray(res.nodes) || res.nodes.length === 0) {
           snapshot = null;
+          lastTooltipUid = null;
           indexSnapshot(null);
           selectedUid = null;
           hoveredUid = null;
@@ -759,6 +771,7 @@
         }
 
         snapshot = res;
+        lastTooltipUid = null;
         indexSnapshot(snapshot);
         syncDepthControls();
         setEmptyState(false);
@@ -775,7 +788,9 @@
         measureCanvas();
         draw3dScene();
       } catch (err) {
+        if (reqSeq !== captureRequestSeq) return;
         snapshot = null;
+        lastTooltipUid = null;
         indexSnapshot(null);
         updateHeaderMeta();
         renderInspector();
@@ -787,10 +802,12 @@
           true
         );
       } finally {
-        captureInFlight = false;
-        if (btnRefresh) {
-          btnRefresh.disabled = false;
-          btnRefresh.textContent = "Refresh Snapshot";
+        if (reqSeq === captureRequestSeq) {
+          captureInFlight = false;
+          if (btnRefresh) {
+            btnRefresh.disabled = false;
+            btnRefresh.textContent = "Refresh Snapshot";
+          }
         }
       }
     }
@@ -821,7 +838,7 @@
         dragLastX = e.clientX;
         dragLastY = e.clientY;
         dragDistance = 0;
-        canvas.setPointerCapture(e.pointerId);
+        try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
         canvas.classList.add("is-dragging");
         updateHoverTooltip(null, 0, 0);
       });
@@ -866,7 +883,7 @@
         canvas.classList.remove("is-dragging");
         try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
 
-        if (dragDistance < 6 && snapshot) {
+        if (e.type === "pointerup" && dragDistance < 6 && snapshot) {
           const rect = canvas.getBoundingClientRect();
           const lx = e.clientX - rect.left;
           const ly = e.clientY - rect.top;
@@ -914,6 +931,11 @@
         else if (e.key === "Escape") { selectNode(null, false); return; }
         else handled = false;
         if (handled) {
+          animTargetCamera = null;
+          if (animFrameId) {
+            cancelAnimationFrame(animFrameId);
+            animFrameId = null;
+          }
           e.preventDefault();
           draw3dScene();
         }
@@ -1044,10 +1066,14 @@
     }
 
     function onSiteRetargeted() {
+      captureRequestSeq += 1;
+      captureInFlight = false;
       snapshot = null;
+      lastTooltipUid = null;
       indexSnapshot(null);
       selectedUid = null;
       hoveredUid = null;
+      updateHoverTooltip(null, 0, 0);
       updateHeaderMeta();
       renderInspector();
       if (isViewActive) {

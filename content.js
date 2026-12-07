@@ -15,13 +15,16 @@
 (() => {
   "use strict";
 
-  if (window.__CHAMELEON_BG_V2_LOADED__) return;
+  if (window.__CHAMELEON_BG_V2_LOADED__ === true) return;
   window.__CHAMELEON_BG_V2_LOADED__ = true;
 
   const PAGE_IDENTITY = ChameleonStorageService.deriveSiteIdentity(window.location);
   const SITE_KEY = PAGE_IDENTITY.originKey;
   const HOSTNAME = PAGE_IDENTITY.hostname;
   const LEGACY_PAGE_DB_NAME = "ChameleonBG_MediaDB";
+  const MAX_MIGRATION_RECORDS = 50;
+  const MAX_MIGRATION_BYTES = 200 * 1024 * 1024;
+  const activeUploadCancelers = new Set();
   let runtimeAuthorized = false;
   let spaListenersBound = false;
   let pageObserverConnected = false;
@@ -95,7 +98,19 @@
     });
   }
 
+  function normalizeOriginForCompare(originStr) {
+    if (!originStr || typeof originStr !== "string") return "";
+    try {
+      const u = new URL(originStr);
+      const host = u.hostname.toLowerCase().replace(/\.+$/, "");
+      return `${u.protocol}//${host}${u.port ? ":" + u.port : ""}`.toLowerCase();
+    } catch (_) {
+      return originStr.trim().toLowerCase().replace(/\.+(?=:\d+$|$)/, "").replace(/\/+$/, "");
+    }
+  }
+
   function ensureMediaPort() {
+    if (!runtimeAuthorized) return null;
     if (mediaPort) return mediaPort;
     if (typeof chrome === "undefined" || !chrome.runtime || typeof chrome.runtime.connect !== "function") {
       return null;
@@ -268,7 +283,9 @@
       }
       return result;
     }).finally(() => {
-      inFlightMediaFetches.delete(mediaId);
+      if (!abortSignal && inFlightMediaFetches.get(mediaId) === transferPromise) {
+        inFlightMediaFetches.delete(mediaId);
+      }
     });
 
     if (!abortSignal) {
@@ -295,11 +312,13 @@
     });
   }
 
-  async function migrateLegacyPageIndexedDBIfPresent() {
+  async function migrateLegacyPageIndexedDBIfPresent(generation = authorizationGeneration) {
     if (typeof indexedDB === "undefined") return;
+    if (!runtimeAuthorized || generation !== authorizationGeneration) return;
 
     try {
       const statusResponse = await sendExtensionMessage({ type: "CHAMELEON_LEGACY_MEDIA_MIGRATION_STATUS" });
+      if (!runtimeAuthorized || generation !== authorizationGeneration) return;
       if (statusResponse && statusResponse.ok && statusResponse.completed) return;
 
       if (typeof indexedDB.databases === "function") {
@@ -307,9 +326,11 @@
         try {
           dbs = await indexedDB.databases();
         } catch (err) {
+          if (!runtimeAuthorized || generation !== authorizationGeneration) return;
           await markLegacyPageMigration("retryable-failure", { lastError: `Could not enumerate legacy databases: ${err.message}` });
           return;
         }
+        if (!runtimeAuthorized || generation !== authorizationGeneration) return;
 
         const hasLegacy = dbs.some((d) => d && d.name === LEGACY_PAGE_DB_NAME);
         if (!hasLegacy) {
@@ -338,6 +359,13 @@
         req.onblocked = () => reject(new Error("Legacy media database is blocked by another open connection."));
       });
 
+      if (!runtimeAuthorized || generation !== authorizationGeneration) {
+        if (db) {
+          try { db.close(); } catch (_) {}
+        }
+        return;
+      }
+
       if (!db) {
         await markLegacyPageMigration("no-legacy-db", { completed: true });
         return;
@@ -349,37 +377,89 @@
         return;
       }
 
-      let legacyRecords;
-      try {
-        legacyRecords = await new Promise((resolve, reject) => {
+      let hasAnyRecord = false;
+      let migratedCount = 0;
+      const failedIds = [];
+      let abortedByRevocation = false;
+
+      const readNextCursorRecord = (afterKey) =>
+        new Promise((resolve, reject) => {
           const tx = db.transaction("mediaBlobs", "readonly");
-          const req = tx.objectStore("mediaBlobs").getAll();
-          let records = [];
-          req.onsuccess = () => { records = req.result || []; };
-          req.onerror = () => reject(req.error || new Error("Could not read legacy media records."));
-          tx.oncomplete = () => resolve(records);
-          tx.onerror = () => reject(tx.error || new Error("Legacy media read transaction failed."));
-          tx.onabort = () => reject(tx.error || new Error("Legacy media read transaction aborted."));
+          const store = tx.objectStore("mediaBlobs");
+          const range = afterKey !== null && typeof IDBKeyRange !== "undefined"
+            ? IDBKeyRange.lowerBound(afterKey, true)
+            : null;
+          const req = store.openCursor(range);
+          let settled = false;
+          req.onsuccess = () => {
+            if (settled) return;
+            settled = true;
+            const cursor = req.result;
+            resolve(cursor ? { key: cursor.key, value: cursor.value } : null);
+          };
+          req.onerror = () => {
+            if (settled) return;
+            settled = true;
+            reject(req.error || new Error("Could not read legacy media records."));
+          };
+          tx.onabort = () => {
+            if (settled) return;
+            settled = true;
+            reject(tx.error || new Error("Legacy media read transaction aborted."));
+          };
         });
+
+      try {
+        let lastKey = null;
+        let processedCount = 0;
+        let processedBytes = 0;
+
+        while (processedCount < MAX_MIGRATION_RECORDS && processedBytes < MAX_MIGRATION_BYTES) {
+          if (!runtimeAuthorized || generation !== authorizationGeneration) {
+            abortedByRevocation = true;
+            break;
+          }
+          const item = await readNextCursorRecord(lastKey);
+          if (!item) break;
+          hasAnyRecord = true;
+          lastKey = item.key;
+
+          const rec = item.value;
+          const blobSize = rec && rec.blob && typeof rec.blob.size === "number" ? rec.blob.size : 0;
+          // Skip structurally invalid or 0-byte records instead of marking retryable-failure forever
+          if (!rec || !rec.id || !rec.blob || blobSize <= 0) {
+            continue;
+          }
+          if (processedBytes + blobSize > MAX_MIGRATION_BYTES) {
+            break;
+          }
+
+          processedCount++;
+          processedBytes += blobSize;
+
+          if (!runtimeAuthorized || generation !== authorizationGeneration) {
+            abortedByRevocation = true;
+            break;
+          }
+          const uploaded = await uploadBlobViaChunkedPort(rec, generation);
+          if (!runtimeAuthorized || generation !== authorizationGeneration) {
+            abortedByRevocation = true;
+            break;
+          }
+          if (uploaded) migratedCount++;
+          else failedIds.push(String(rec.id));
+        }
       } finally {
-        db.close();
+        try { db.close(); } catch (_) {}
       }
 
-      if (!legacyRecords.length) {
-        await markLegacyPageMigration("no-legacy-records", { completed: true });
+      if (abortedByRevocation || !runtimeAuthorized || generation !== authorizationGeneration) {
         return;
       }
 
-      let migratedCount = 0;
-      const failedIds = [];
-      for (const rec of legacyRecords) {
-        if (!rec || !rec.blob || !rec.id) {
-          failedIds.push(String(rec?.id || "<invalid-record>"));
-          continue;
-        }
-        const uploaded = await uploadBlobViaChunkedPort(rec);
-        if (uploaded) migratedCount++;
-        else failedIds.push(String(rec.id));
+      if (!hasAnyRecord) {
+        await markLegacyPageMigration("no-legacy-records", { completed: true });
+        return;
       }
 
       const completed = failedIds.length === 0;
@@ -396,13 +476,17 @@
         lastError: completed ? null : "Some legacy records could not be migrated; the migration will be retried on a later visit."
       });
     } catch (err) {
+      if (!runtimeAuthorized || generation !== authorizationGeneration) return;
       try {
         await markLegacyPageMigration("retryable-failure", { lastError: err && err.message ? err.message : String(err) });
       } catch (_) {}
     }
   }
 
-  function uploadBlobViaChunkedPort(rec) {
+  function uploadBlobViaChunkedPort(rec, expectedGeneration = authorizationGeneration) {
+    if (!runtimeAuthorized || expectedGeneration !== authorizationGeneration) {
+      return Promise.resolve(false);
+    }
     return new Promise((resolve) => {
       const port = ensureMediaPort();
       if (!port) return resolve(false);
@@ -420,8 +504,10 @@
       let lastChecksum = 0x811c9dc5;
       let timeoutId = null;
       let settled = false;
+      const cancelUpload = () => finish(false);
 
       const cleanup = (cancelTransfer = false) => {
+        activeUploadCancelers.delete(cancelUpload);
         if (timeoutId) clearTimeout(timeoutId);
         port.onMessage.removeListener(onMsg);
         if (port.onDisconnect && port.onDisconnect.removeListener) {
@@ -447,10 +533,18 @@
       const onDisconnect = () => finish(false);
       const onMsg = async (msg) => {
         if (!msg || msg.transferId !== transferId || settled) return;
+        if (!runtimeAuthorized || expectedGeneration !== authorizationGeneration) {
+          finish(false);
+          return;
+        }
         armTimeout();
         try {
           if (msg.type === "UPLOAD_READY" || (msg.type === "UPLOAD_ACK" && !msg.isComplete)) {
             const pkt = await senderSession.readNextChunkPacket();
+            if (!runtimeAuthorized || expectedGeneration !== authorizationGeneration) {
+              finish(false);
+              return;
+            }
             if (pkt) {
               lastChecksum = pkt.checksumSoFar;
               port.postMessage({ type: "UPLOAD_CHUNK", ...pkt });
@@ -469,6 +563,7 @@
         }
       };
 
+      activeUploadCancelers.add(cancelUpload);
       port.onMessage.addListener(onMsg);
       if (port.onDisconnect && port.onDisconnect.addListener) {
         port.onDisconnect.addListener(onDisconnect);
@@ -585,11 +680,18 @@
     redoStack.length = 0;
   }
 
+  function clearDockAutoSaveTimer() {
+    if (dockAutoSaveTimer) {
+      clearTimeout(dockAutoSaveTimer);
+      dockAutoSaveTimer = null;
+    }
+  }
+
   function scheduleDockAutoSave() {
-    if (dockAutoSaveTimer) clearTimeout(dockAutoSaveTimer);
+    clearDockAutoSaveTimer();
     dockAutoSaveTimer = setTimeout(async () => {
       dockAutoSaveTimer = null;
-      if (!hasUnsavedChanges()) return;
+      if (!runtimeAuthorized || !hasUnsavedChanges()) return;
       const toSave = draftSiteConfig ? deepClone(draftSiteConfig) : deepClone(savedSiteConfig);
       const res = await sendExtensionMessage({
         type: "CHAMELEON_SAVE_SITE_CONFIG",
@@ -597,10 +699,19 @@
         hostname: HOSTNAME,
         siteConfig: toSave,
         expectedRevision: savedSiteConfig.revision,
-        baseComponents: savedSiteConfig.components,
-        forceOverwrite: true
+        baseComponents: savedSiteConfig.components
       });
-      if (res && res.siteConfig) {
+      if (res && res.conflict) {
+        lastConflictWarning = res.error || "Conflict detected with another tab.";
+        updateDockDraftStateBanner();
+        return;
+      }
+      if (!res || res.ok === false) {
+        lastConflictWarning = res?.error || "Auto-save failed.";
+        updateDockDraftStateBanner();
+        return;
+      }
+      if (res.siteConfig) {
         savedSiteConfig = deepClone(res.siteConfig);
       } else {
         savedSiteConfig = toSave;
@@ -667,6 +778,7 @@
 
     if (highlightTimeoutId) clearTimeout(highlightTimeoutId);
     highlightTimeoutId = setTimeout(() => {
+      highlightTimeoutId = null;
       if (highlightOverlayEl) {
         highlightOverlayEl.remove();
         highlightOverlayEl = null;
@@ -839,6 +951,10 @@
 
   function closeInPageStudioDock() {
     selectionController.stop();
+    if (highlightTimeoutId) {
+      clearTimeout(highlightTimeoutId);
+      highlightTimeoutId = null;
+    }
     if (highlightOverlayEl) {
       highlightOverlayEl.remove();
       highlightOverlayEl = null;
@@ -884,7 +1000,7 @@
     studioHost.id = "chameleon-bg-studio-host";
     studioHost.setAttribute("data-chameleon-owned", "true");
     studioHost.style.cssText = "all: initial; position: fixed; top: 16px; right: 16px; z-index: 2147483646;";
-    studioShadow = studioHost.attachShadow({ mode: "open" });
+    studioShadow = studioHost.attachShadow({ mode: "closed" });
 
     const styleEl = document.createElement("style");
     styleEl.textContent = DOCK_STYLESHEET_TEXT;
@@ -1014,8 +1130,12 @@
     isStudioOpen = true;
 
     const $ = (id) => studioShadow.getElementById(id);
-    btnCloseDock.addEventListener("click", closeInPageStudioDock);
-    btnOpenFullStudio.addEventListener("click", () => {
+    btnCloseDock.addEventListener("click", (e) => {
+      if (e && e.isTrusted === false) return;
+      closeInPageStudioDock();
+    });
+    btnOpenFullStudio.addEventListener("click", (e) => {
+      if (e && e.isTrusted === false) return;
       sendExtensionMessage({
         type: "CHAMELEON_OPEN_FULL_STUDIO",
         siteKey: SITE_KEY,
@@ -1023,11 +1143,13 @@
       });
     });
 
-    btnPickAreaOnPage.addEventListener("click", () => {
+    btnPickAreaOnPage.addEventListener("click", (e) => {
+      if (e && e.isTrusted === false) return;
       selectionController.start();
     });
 
-    btnUndo.addEventListener("click", async () => {
+    btnUndo.addEventListener("click", async (e) => {
+      if (e && e.isTrusted === false) return;
       if (undoStack.length === 0) return;
       redoStack.push(deepClone(getActiveWorkingSiteConfig()));
       if (redoStack.length > MAX_DOCK_HISTORY_STEPS) redoStack.shift();
@@ -1037,7 +1159,8 @@
       refreshInPageStudioDock();
     });
 
-    btnRedo.addEventListener("click", async () => {
+    btnRedo.addEventListener("click", async (e) => {
+      if (e && e.isTrusted === false) return;
       if (redoStack.length === 0) return;
       undoStack.push(deepClone(getActiveWorkingSiteConfig()));
       if (undoStack.length > MAX_DOCK_HISTORY_STEPS) undoStack.shift();
@@ -1047,7 +1170,8 @@
       refreshInPageStudioDock();
     });
 
-    btnResetArea.addEventListener("click", async () => {
+    btnResetArea.addEventListener("click", async (e) => {
+      if (e && e.isTrusted === false) return;
       pushUndoSnapshot();
       const cfg = deepClone(getActiveWorkingSiteConfig());
       if (cfg.components && cfg.components[studioSelectedCompId]) {
@@ -1059,7 +1183,9 @@
       refreshInPageStudioDock();
     });
 
-    btnDiscardDraft.addEventListener("click", async () => {
+    btnDiscardDraft.addEventListener("click", async (e) => {
+      if (e && e.isTrusted === false) return;
+      clearDockAutoSaveTimer();
       draftSiteConfig = null;
       undoStack.length = 0;
       redoStack.length = 0;
@@ -1068,7 +1194,9 @@
       refreshInPageStudioDock();
     });
 
-    btnSaveDraft.addEventListener("click", async () => {
+    btnSaveDraft.addEventListener("click", async (e) => {
+      if (e && e.isTrusted === false) return;
+      clearDockAutoSaveTimer();
       const toSave = draftSiteConfig ? deepClone(draftSiteConfig) : deepClone(savedSiteConfig);
       const res = await sendExtensionMessage({
         type: "CHAMELEON_SAVE_SITE_CONFIG",
@@ -1085,7 +1213,13 @@
         return;
       }
 
-      if (res && res.siteConfig) {
+      if (!res || res.ok === false) {
+        lastConflictWarning = res?.error || "Save failed.";
+        refreshInPageStudioDock();
+        return;
+      }
+
+      if (res.siteConfig) {
         savedSiteConfig = deepClone(res.siteConfig);
       } else {
         savedSiteConfig = toSave;
@@ -1106,8 +1240,30 @@
 
     let dockSliderRaf = null;
     for (const [sliderId, valId, prop, unit] of sliderBindings) {
-      $(sliderId).addEventListener("change", () => pushUndoSnapshot());
-      $(sliderId).addEventListener("input", (e) => {
+      const sliderEl = $(sliderId);
+      let sliderUndoCaptured = false;
+      const capturePreSliderUndo = () => {
+        if (!sliderUndoCaptured) {
+          pushUndoSnapshot();
+          sliderUndoCaptured = true;
+        }
+      };
+      sliderEl.addEventListener("pointerdown", (e) => {
+        if (e && e.isTrusted === false) return;
+        capturePreSliderUndo();
+      });
+      sliderEl.addEventListener("keydown", (e) => {
+        if (e && e.isTrusted === false) return;
+        if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(e.key)) {
+          capturePreSliderUndo();
+        }
+      });
+      sliderEl.addEventListener("change", () => {
+        sliderUndoCaptured = false;
+      });
+      sliderEl.addEventListener("input", (e) => {
+        if (e && e.isTrusted === false) return;
+        capturePreSliderUndo();
         const val = Number(e.target.value);
         $(valId).textContent = `${val}${unit}`;
         const cfg = deepClone(getActiveWorkingSiteConfig());
@@ -1177,7 +1333,8 @@
       metaSpan.textContent = count > 0 ? `${count} media` : item.dimensionsText;
 
       btn.append(labelSpan, metaSpan);
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", (e) => {
+        if (e && e.isTrusted === false) return;
         studioSelectedCompId = item.id;
         flashComponentOutline(item.id);
         refreshInPageStudioDock();
@@ -1243,14 +1400,17 @@
 
     switch (message.type) {
       case "CHAMELEON_SITE_ACCESS_DISABLED": {
-        if (message.origin && message.origin !== window.location.origin) return { ignored: true };
+        if (message.origin && normalizeOriginForCompare(message.origin) !== normalizeOriginForCompare(window.location.origin)) {
+          return { ignored: true };
+        }
         await deactivatePageRuntime();
         return { deactivated: true };
       }
 
       case "CHAMELEON_SITE_PERMISSION_REVOKED": {
         const removed = Array.isArray(message.removedOrigins) ? message.removedOrigins : [];
-        if (!removed.includes(window.location.origin)) return { ignored: true };
+        const currentNorm = normalizeOriginForCompare(window.location.origin);
+        if (!removed.some((o) => normalizeOriginForCompare(o) === currentNorm)) return { ignored: true };
         await deactivatePageRuntime();
         return { deactivated: true, permissionRevoked: true };
       }
@@ -1372,6 +1532,7 @@
       }
 
       case "CHAMELEON_COMMIT_SITE_CONFIG": {
+        clearDockAutoSaveTimer();
         const toSave = message.siteConfig ? deepClone(message.siteConfig) : (draftSiteConfig ? deepClone(draftSiteConfig) : deepClone(savedSiteConfig));
         const saveRes = await sendExtensionMessage({
           type: "CHAMELEON_SAVE_SITE_CONFIG",
@@ -1392,7 +1553,14 @@
           };
         }
 
-        if (saveRes && saveRes.siteConfig) {
+        if (!saveRes || saveRes.ok === false) {
+          return {
+            ok: false,
+            error: saveRes?.error || "Failed to save site configuration."
+          };
+        }
+
+        if (saveRes.siteConfig) {
           savedSiteConfig = deepClone(saveRes.siteConfig);
         } else {
           savedSiteConfig = toSave;
@@ -1409,8 +1577,10 @@
       }
 
       case "CHAMELEON_DISCARD_DRAFT_CONFIG": {
+        clearDockAutoSaveTimer();
         draftSiteConfig = null;
         undoStack.length = 0;
+        redoStack.length = 0;
         const diagnostics = await applyWorkingConfigToPage();
         if (isStudioOpen) refreshInPageStudioDock();
         return {
@@ -1488,6 +1658,8 @@
       }
 
       case "CHAMELEON_RELOAD_SETTINGS": {
+        clearDockAutoSaveTimer();
+        unresolvedLocatorBackoffMs = 0;
         if (message.siteConfig) {
           savedSiteConfig = deepClone(message.siteConfig);
           draftSiteConfig = null;
@@ -1505,45 +1677,91 @@
   // 6. DYNAMIC WEBSITE / SPA OBSERVATION & INITIALIZATION
   // =========================================================================
   let mutationTimer = null;
+  let unresolvedLocatorBackoffMs = 0;
+
+  function getEligibleComponentCount(cfg) {
+    if (!cfg || cfg.enabled === false || !cfg.components) return 0;
+    let count = 0;
+    for (const comp of Object.values(cfg.components)) {
+      if (!comp || comp.enabled === false) continue;
+      const hasPlaylist = Array.isArray(comp.playlist) && comp.playlist.filter(Boolean).length > 0;
+      const hasMedia = hasPlaylist || Boolean(comp.activeMediaId);
+      const hasColor = Boolean(comp.backgroundColor || comp.color);
+      if (hasMedia || hasColor) count++;
+    }
+    return count;
+  }
 
   function scheduleDetachedTargetCheck() {
-    if (!runtimeAuthorized || mutationTimer) return;
+    if (!runtimeAuthorized || mutationTimer || !globalSettings.extensionEnabled) return;
     const activeCfg = getActiveWorkingSiteConfig();
-    if (!activeCfg.components || Object.keys(activeCfg.components).length === 0) return;
+    if (!activeCfg || activeCfg.enabled === false || !activeCfg.components || Object.keys(activeCfg.components).length === 0) {
+      unresolvedLocatorBackoffMs = 0;
+      return;
+    }
+
+    const activeLayers = renderer.getActiveLayers();
+    let hasDetachedLayer = false;
+    for (const [, layer] of activeLayers.entries()) {
+      if (!layer.targetEl || !layer.targetEl.isConnected || (layer.wrapEl && !layer.targetEl.contains(layer.wrapEl))) {
+        hasDetachedLayer = true;
+        break;
+      }
+    }
+    const eligibleCount = getEligibleComponentCount(activeCfg);
+    if (!hasDetachedLayer && eligibleCount <= activeLayers.size) {
+      unresolvedLocatorBackoffMs = 0;
+      return;
+    }
+
+    const delayMs = hasDetachedLayer ? 280 : Math.max(280, unresolvedLocatorBackoffMs);
+    if (hasDetachedLayer) unresolvedLocatorBackoffMs = 0;
 
     mutationTimer = setTimeout(() => {
       mutationTimer = null;
-      const activeLayers = renderer.getActiveLayers();
-      let needsReapply = false;
+      if (!runtimeAuthorized || !globalSettings.extensionEnabled) return;
+      const curCfg = getActiveWorkingSiteConfig();
+      if (!curCfg || curCfg.enabled === false || !curCfg.components) return;
 
-      for (const [, layer] of activeLayers.entries()) {
-        const ownerDoc = layer.ownerDoc || document;
-        if (!ownerDoc.body || !ownerDoc.body.contains(layer.targetEl) || (layer.wrapEl && !layer.targetEl.contains(layer.wrapEl))) {
-          needsReapply = true;
+      const curLayers = renderer.getActiveLayers();
+      let detachedNow = false;
+      for (const [, layer] of curLayers.entries()) {
+        if (!layer.targetEl || !layer.targetEl.isConnected || (layer.wrapEl && !layer.targetEl.contains(layer.wrapEl))) {
+          detachedNow = true;
           break;
         }
       }
 
-      if (!needsReapply) {
-        const configuredIds = Object.keys(activeCfg.components);
-        if (configuredIds.length > activeLayers.size) {
-          needsReapply = true;
-        }
+      const curEligibleCount = getEligibleComponentCount(curCfg);
+      if (!detachedNow && curEligibleCount <= curLayers.size) {
+        unresolvedLocatorBackoffMs = 0;
+        return;
       }
 
-      if (needsReapply) {
-        applyWorkingConfigToPage();
-      }
-    }, 280);
+      applyWorkingConfigToPage()
+        .then(() => {
+          const afterCount = renderer.getActiveLayers().size;
+          if (!detachedNow && curEligibleCount > afterCount) {
+            unresolvedLocatorBackoffMs = unresolvedLocatorBackoffMs
+              ? Math.min(4000, unresolvedLocatorBackoffMs * 2)
+              : 500;
+          } else {
+            unresolvedLocatorBackoffMs = 0;
+          }
+        })
+        .catch(() => {});
+    }, delayMs);
   }
 
   const domObserver = new MutationObserver((mutations) => {
+    if (!runtimeAuthorized) return;
     for (const m of mutations) {
-      if (m.target && !ChameleonSelectionEngine.isExtensionOwnedElement(m.target)) {
-        if (m.addedNodes.length > 0 || m.removedNodes.length > 0) {
-          scheduleDetachedTargetCheck();
-          break;
-        }
+      if (!m.target || ChameleonSelectionEngine.isExtensionOwnedElement(m.target)) continue;
+      const hasNonOwnedAdded = Array.from(m.addedNodes || []).some((n) => !ChameleonSelectionEngine.isExtensionOwnedElement(n));
+      const hasNonOwnedRemoved = Array.from(m.removedNodes || []).some((n) => !ChameleonSelectionEngine.isExtensionOwnedElement(n));
+      if (hasNonOwnedAdded || hasNonOwnedRemoved) {
+        scheduleDetachedTargetCheck();
+        break;
       }
     }
   });
@@ -1569,19 +1787,33 @@
     if (spaListenersBound) return;
     spaListenersBound = true;
     window.addEventListener("popstate", () => {
+      unresolvedLocatorBackoffMs = 0;
       if (runtimeAuthorized) scheduleDetachedTargetCheck();
     });
     window.addEventListener("hashchange", () => {
+      unresolvedLocatorBackoffMs = 0;
       if (runtimeAuthorized) scheduleDetachedTargetCheck();
     });
     window.addEventListener("pagehide", () => {
+      if (mutationTimer) {
+        clearTimeout(mutationTimer);
+        mutationTimer = null;
+      }
       if (pageObserverConnected) {
         domObserver.disconnect();
         pageObserverConnected = false;
       }
+      for (const cancelFn of Array.from(activeUploadCancelers)) {
+        try { cancelFn(); } catch (_) {}
+      }
+      activeUploadCancelers.clear();
       if (mediaPort) {
         try { mediaPort.disconnect(); } catch (_) {}
         mediaPort = null;
+      }
+      for (const [transferId, entry] of Array.from(pendingPortTransfers.entries())) {
+        cleanupPendingTransfer(transferId);
+        try { entry.reject(new Error("Page hidden during media transfer.")); } catch (_) {}
       }
     });
     window.addEventListener("pageshow", () => {
@@ -1593,12 +1825,23 @@
   async function deactivatePageRuntime() {
     authorizationGeneration += 1;
     runtimeAuthorized = false;
+    clearDockAutoSaveTimer();
+    unresolvedLocatorBackoffMs = 0;
     draftSiteConfig = null;
     undoStack.length = 0;
+    redoStack.length = 0;
     savedSiteConfig = { ...savedSiteConfig, enabled: false };
     if (mutationTimer) {
       clearTimeout(mutationTimer);
       mutationTimer = null;
+    }
+    if (highlightTimeoutId) {
+      clearTimeout(highlightTimeoutId);
+      highlightTimeoutId = null;
+    }
+    if (highlightOverlayEl) {
+      highlightOverlayEl.remove();
+      highlightOverlayEl = null;
     }
     if (pageObserverConnected) {
       domObserver.disconnect();
@@ -1611,6 +1854,10 @@
       try { await renderer.applySiteCustomizations({ ...savedSiteConfig, enabled: false }, globalSettings, ChameleonSelectionEngine); } catch (_) {}
     }
     sessionBlobCache.clear();
+    for (const cancelFn of Array.from(activeUploadCancelers)) {
+      try { cancelFn(); } catch (_) {}
+    }
+    activeUploadCancelers.clear();
     if (mediaPort) {
       try { mediaPort.disconnect(); } catch (_) {}
       mediaPort = null;
@@ -1635,7 +1882,7 @@
 
       runtimeAuthorized = true;
       setupSpaNavigationListeners();
-      await migrateLegacyPageIndexedDBIfPresent();
+      await migrateLegacyPageIndexedDBIfPresent(generation);
       if (generation !== authorizationGeneration || !runtimeAuthorized) return { allowed: false, stale: true };
       const overview = await sendExtensionMessage({
         type: "CHAMELEON_GET_OVERVIEW",
