@@ -47,7 +47,8 @@
       width: 100% !important; height: 100% !important;
       pointer-events: none !important; margin: 0 !important; padding: 0 !important; border: none !important;
     }
-    [data-chameleon-text-contrast="dynamic-invert"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, div, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable]:not([contenteditable="false"])):not([contenteditable]:not([contenteditable="false"]) *) {
+    [data-chameleon-text-contrast="dynamic-invert"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable]:not([contenteditable="false"])):not([contenteditable]:not([contenteditable="false"]) *),
+    [data-chameleon-text-contrast="dynamic-invert"] div:not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(:has([data-chameleon-opaque-surface])):not([contenteditable]:not([contenteditable="false"])):not([contenteditable]:not([contenteditable="false"]) *) {
       color: var(--chameleon-fg-primary, #f8fafc) !important;
       text-shadow: var(--chameleon-fg-shadow, 0 1px 2px rgba(2, 6, 23, 0.9), 0 0 8px rgba(2, 6, 23, 0.55)) !important;
     }
@@ -55,7 +56,8 @@
       color: var(--chameleon-fg-link, #93c5fd) !important;
       text-shadow: var(--chameleon-fg-shadow, 0 1px 2px rgba(2, 6, 23, 0.9), 0 0 8px rgba(2, 6, 23, 0.55)) !important;
     }
-    [data-chameleon-text-contrast="force-light"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, div, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable]:not([contenteditable="false"])):not([contenteditable]:not([contenteditable="false"]) *) {
+    [data-chameleon-text-contrast="force-light"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable]:not([contenteditable="false"])):not([contenteditable]:not([contenteditable="false"]) *),
+    [data-chameleon-text-contrast="force-light"] div:not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(:has([data-chameleon-opaque-surface])):not([contenteditable]:not([contenteditable="false"])):not([contenteditable]:not([contenteditable="false"]) *) {
       color: #f8fafc !important;
       text-shadow: 0 1px 3px rgba(2, 6, 23, 0.92), 0 0 10px rgba(2, 6, 23, 0.62) !important;
     }
@@ -1245,6 +1247,7 @@
         hoverOpaqueEls: new Set(),
         opaqueSurfaceObserver: null,
         opaqueSurfaceScanTimer: null,
+        hydrationSoftenTimer: null,
         opaqueSurfaceFirstPendingAt: 0,
         opaqueSurfacePointerOverHandler: null,
         opaqueSurfacePointerOutHandler: null,
@@ -1311,8 +1314,135 @@
       return false;
     }
 
-    function configureHostElementForMode(layer) {
+    const SKIP_SHELL_TAGS = new Set([
+      "HEADER", "FOOTER", "NAV", "ASIDE", "DIALOG", "FORM", "BUTTON", "A",
+      "TABLE", "INPUT", "TEXTAREA", "SELECT", "IMG", "SVG", "VIDEO", "CANVAS", "IFRAME"
+    ]);
+    const SKIP_SHELL_ROLES = new Set([
+      "dialog", "alertdialog", "navigation", "banner", "contentinfo", "menu", "listbox"
+    ]);
+
+    function applySoftenedShellStyles(el, meta, backdropBlurPx, ownerWin, compId) {
+      const bgVal = meta.isFullViewport
+        ? (backdropBlurPx > 0 ? `rgba(${meta.r}, ${meta.g}, ${meta.b}, 0.18)` : "transparent")
+        : `rgba(${meta.r}, ${meta.g}, ${meta.b}, ${backdropBlurPx > 0 ? 0.4 : 0.26})`;
+      setRecordedInlineStyle(el, "background-color", bgVal, "important", compId);
+      if (backdropBlurPx > 0 && !hasFixedDescendant(el, ownerWin)) {
+        setRecordedInlineStyle(el, "backdrop-filter", `blur(${backdropBlurPx}px)`, "important", compId);
+      } else {
+        restoreElementInlineStyleProperty(el, "backdrop-filter", compId);
+      }
+    }
+
+    function softenLayoutShellWrappers(layer) {
       const { compId, targetEl, ownerDoc, ownerWin, mode, config } = layer;
+      if (!targetEl || !ownerWin || typeof ownerWin.getComputedStyle !== "function") return;
+      if (!layer.softenedShellMeta) layer.softenedShellMeta = new Map();
+
+      if (config.softenOpaqueWrappers === false) {
+        clearHydrationSoftenTimer(layer);
+        for (const anc of layer.softenedAncestors || []) {
+          restoreElementInlineStyles(anc, compId);
+        }
+        layer.softenedAncestors = [];
+        layer.softenedShellMeta.clear();
+        return;
+      }
+
+      const backdropBlurPx = Math.max(0, Math.min(24, finiteNum(config.backdropBlurPx, 0)));
+      const vw = Math.max(ownerWin.innerWidth || 1024, 1);
+      const vh = Math.max(ownerWin.innerHeight || 768, 1);
+      const rootContainer = mode === "mode-a" ? (ownerDoc.body || targetEl) : targetEl;
+      const rootRect = typeof rootContainer.getBoundingClientRect === "function" ? rootContainer.getBoundingClientRect() : null;
+      const containerW = Math.max(rootRect && rootRect.width > 0 ? rootRect.width : vw, 1);
+
+      // Refresh already-softened shells first so live backdropBlurPx updates apply immediately
+      const retained = [];
+      for (const el of layer.softenedAncestors || []) {
+        if (!el || el.isConnected === false) {
+          layer.softenedShellMeta.delete(el);
+          continue;
+        }
+        const meta = layer.softenedShellMeta.get(el);
+        if (meta) applySoftenedShellStyles(el, meta, backdropBlurPx, ownerWin, compId);
+        retained.push(el);
+      }
+      layer.softenedAncestors = retained;
+
+      if (layer.softenedAncestors.length >= 12) return;
+
+      // Breadth-first traversal across layout containers up to depth 12
+      const queue = [];
+      for (const child of rootContainer.children || []) {
+        queue.push({ el: child, depth: 1 });
+      }
+      let visited = 0;
+      while (queue.length > 0 && visited < 150 && layer.softenedAncestors.length < 12) {
+        const { el, depth } = queue.shift();
+        if (!el || el.nodeType !== 1 || depth > 12) continue;
+        visited++;
+
+        if (el.hasAttribute && el.hasAttribute("data-chameleon-owned")) continue;
+        const tag = (el.tagName || "").toUpperCase();
+        if (SKIP_SHELL_TAGS.has(tag)) continue;
+        const role = typeof el.getAttribute === "function" ? String(el.getAttribute("role") || "").toLowerCase() : "";
+        if (role && SKIP_SHELL_ROLES.has(role)) continue;
+
+        const rect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+        if (!rect || rect.width < containerW * 0.78 || rect.height < 200) continue;
+
+        let cs = null;
+        try { cs = ownerWin.getComputedStyle(el); } catch (_) {}
+        if (!cs) continue;
+        if (cs.position === "fixed" || cs.position === "sticky") continue;
+
+        if (!layer.softenedShellMeta.has(el)) {
+          const parsedBg = parseCssColorToRgba(cs.backgroundColor);
+          const hasBgImg = Boolean(cs.backgroundImage && cs.backgroundImage !== "none");
+          if (parsedBg && parsedBg.a > 0.88 && !hasBgImg) {
+            const meta = {
+              r: Math.round(parsedBg.r),
+              g: Math.round(parsedBg.g),
+              b: Math.round(parsedBg.b),
+              isFullViewport: rect.height >= vh * 0.75
+            };
+            layer.softenedShellMeta.set(el, meta);
+            layer.softenedAncestors.push(el);
+            applySoftenedShellStyles(el, meta, backdropBlurPx, ownerWin, compId);
+          }
+        }
+
+        if (depth < 12) {
+          for (const child of el.children || []) {
+            queue.push({ el: child, depth: depth + 1 });
+          }
+        }
+      }
+    }
+
+    function clearHydrationSoftenTimer(layer) {
+      if (layer && layer.hydrationSoftenTimer) {
+        clearTimeout(layer.hydrationSoftenTimer);
+        layer.hydrationSoftenTimer = null;
+      }
+    }
+
+    function scheduleHydrationSoftenPass(layer) {
+      if (!layer || layer.videoState === "disposed") return;
+      if (layer.config && layer.config.softenOpaqueWrappers === false) return;
+      if (layer.hydrationSoftenTimer) return;
+      layer.hydrationSoftenTimer = setTimeout(() => {
+        layer.hydrationSoftenTimer = null;
+        if (!layer || layer.videoState === "disposed") return;
+        softenLayoutShellWrappers(layer);
+        if (layer.opaqueSurfaceObserver) {
+          scanOpaqueSurfaces(layer);
+        }
+      }, 650);
+    }
+
+    function configureHostElementForMode(layer) {
+      const { compId, targetEl, ownerDoc, ownerWin, mode } = layer;
       if (!targetEl) return;
 
       if (!layer.baseSurfaceRgb && ownerWin && typeof ownerWin.getComputedStyle === "function") {
@@ -1331,41 +1461,8 @@
         setRecordedInlineStyle(ownerDoc.documentElement, "background-color", "transparent", "important", compId);
         setRecordedInlineStyle(ownerDoc.body, "background-color", "transparent", "important", compId);
         setRecordedInlineStyle(ownerDoc.body, "isolation", "isolate", "important", compId);
-
-        if (config.softenOpaqueWrappers === false) {
-          for (const anc of layer.softenedAncestors || []) {
-            restoreElementInlineStyles(anc, compId);
-          }
-          layer.softenedAncestors = [];
-        } else {
-          const topContainers = Array.from(ownerDoc.querySelectorAll("body > div, body > main, #app, #root, main")).slice(0, 6);
-          const vw = Math.max(ownerWin.innerWidth || 1024, 1);
-          const backdropBlurPx = Math.max(0, Math.min(24, finiteNum(config.backdropBlurPx, 0)));
-          for (const el of topContainers) {
-            if (el.hasAttribute("data-chameleon-owned")) continue;
-            const rect = el.getBoundingClientRect();
-            if (rect.width < vw * 0.8) continue;
-            const computedBg = ownerWin.getComputedStyle(el).backgroundColor;
-            const parsedBg = parseCssColorToRgba(computedBg);
-            if (parsedBg && parsedBg.a > 0.88) {
-              setRecordedInlineStyle(
-                el,
-                "background-color",
-                `rgba(${Math.round(parsedBg.r)}, ${Math.round(parsedBg.g)}, ${Math.round(parsedBg.b)}, 0.72)`,
-                "",
-                compId
-              );
-              if (backdropBlurPx > 0 && !hasFixedDescendant(el, ownerWin)) {
-                setRecordedInlineStyle(el, "backdrop-filter", `blur(${backdropBlurPx}px)`, "", compId);
-              } else {
-                restoreElementInlineStyleProperty(el, "backdrop-filter", compId);
-              }
-              if (!layer.softenedAncestors.includes(el)) {
-                layer.softenedAncestors.push(el);
-              }
-            }
-          }
-        }
+        softenLayoutShellWrappers(layer);
+        scheduleHydrationSoftenPass(layer);
       } else if (mode === "mode-b") {
         const computed = ownerWin.getComputedStyle(targetEl);
         if (computed.position === "static") {
@@ -1374,6 +1471,8 @@
         if (computed.isolation !== "isolate") {
           setRecordedInlineStyle(targetEl, "isolation", "isolate", "important", compId);
         }
+        softenLayoutShellWrappers(layer);
+        scheduleHydrationSoftenPass(layer);
         syncLayerGeometry(layer);
         if (!layer.scrollSyncHandler && typeof targetEl.addEventListener === "function") {
           layer.scrollSyncHandler = () => {
@@ -2107,15 +2206,18 @@
 
     function scanOpaqueSurfaces(layer) {
       if (!layer || layer.videoState === "disposed" || !layer.targetEl) return;
+      if (layer.config && layer.config.softenOpaqueWrappers !== false && (layer.mode === "mode-a" || layer.mode === "mode-b")) {
+        softenLayoutShellWrappers(layer);
+      }
       if (typeof layer.targetEl.querySelectorAll !== "function") return;
       const ownerWin = layer.ownerWin || win;
       if (!ownerWin || typeof ownerWin.getComputedStyle !== "function") return;
 
       const nextOpaque = new Set();
-      // Scan major structural containers first (including <main>) so large opaque page
-      // sections are always protected before hitting the per-pass element cap.
+      // Scan major structural containers, dialogs, and direct body/target children first so
+      // modals and large opaque page sections are protected before hitting the per-pass element cap.
       const structural = layer.targetEl.querySelectorAll(
-        "main, header, footer, nav, aside, section, article, dialog, form, details, figure, fieldset"
+        "main, header, footer, nav, aside, section, article, dialog, form, details, figure, fieldset, [role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox'], [aria-modal='true']"
       );
       const secondary = layer.targetEl.querySelectorAll(
         "div, ul, li, button, a, label, span, p, pre, code, blockquote, table, tr, td, th"
@@ -2126,11 +2228,14 @@
         const el = structural[i];
         if (!seen.has(el)) { seen.add(el); candidates.push(el); }
       }
-      for (let i = 0; i < secondary.length && candidates.length < 1200; i++) {
+      for (const child of layer.targetEl.children || []) {
+        if (!seen.has(child)) { seen.add(child); candidates.push(child); }
+      }
+      for (let i = 0; i < secondary.length && candidates.length < 1600; i++) {
         const el = secondary[i];
         if (!seen.has(el)) { seen.add(el); candidates.push(el); }
       }
-      const limit = Math.min(candidates.length, 1200);
+      const limit = Math.min(candidates.length, 1600);
 
       // Pass 1 (Read-only): evaluate computed styles without mutating DOM attributes
       for (let i = 0; i < limit; i++) {
@@ -2448,9 +2553,12 @@
         restoreElementInlineStyles(ownerDoc.body, compId);
       }
 
+      clearHydrationSoftenTimer(layer);
       for (const anc of layer.softenedAncestors || []) {
         restoreElementInlineStyles(anc, compId);
       }
+      layer.softenedAncestors = [];
+      if (layer.softenedShellMeta) layer.softenedShellMeta.clear();
 
       if (layer.wrapEl) {
         layer.wrapEl.remove();

@@ -71,7 +71,7 @@ Welcome! Any AI agent or developer working on the **ChameleonBG** Firefox/WebExt
    ```powershell
    node tests/unit_tests.js
    ```
-   - All **48/48** tests in [`tests/unit_tests.js`](tests/unit_tests.js) (`U1`–`U48`) MUST pass with `0` failures.
+   - All **49/49** tests in [`tests/unit_tests.js`](tests/unit_tests.js) (`U1`–`U49`) MUST pass with `0` failures.
    - Several unit tests (`U8`–`U18`, `U32`, `U33`) assert specific DOM IDs and function signatures across `studio.html`, `studio.js`, `popup.js`, `background.js`, and `renderer-engine.js`. Do not rename or remove tested IDs (`#btnStudioUndo`, `#btnStudioRedo`, `#chkStudioAutoSave`, `#btnStudioDiscard`, `#btnStudioSave`, `#sliderVideoVolume`, `#inputVideoLoopStartSec`, `#inputVideoLoopEndSec`, `#sliderBackdropBlur`, `#selectTextContrastMode`, `#btnSaveSiteAsTheme`, etc.).
 2. **Use the Local Git Repository Properly**:
    - Do not leave large piles of uncommitted changes in the working tree.

@@ -2870,6 +2870,258 @@ async function runUnitTests() {
     return "Verified theme backdropBlur/contrast persistence, file:// idempotency, captureDomTreeSnapshot customization flags, and dom3d pointInQuad";
   });
 
+  await test("U49", "Nested layout shell softening, live backdropBlur updates, clean toggle-off restore & div :has() contrast guard", async () => {
+    const RendererEngine = require("../renderer-engine.js");
+    const contentCssSrc = fs.readFileSync(path.join(__dirname, "..", "content.css"), "utf8");
+    const rendererSrc = fs.readFileSync(path.join(__dirname, "..", "renderer-engine.js"), "utf8");
+    assert(
+      contentCssSrc.includes(':not(:has([data-chameleon-opaque-surface]))'),
+      "content.css must guard div contrast rules with :not(:has([data-chameleon-opaque-surface]))"
+    );
+    assert(
+      rendererSrc.includes(':not(:has([data-chameleon-opaque-surface]))'),
+      "INJECTED_FRAME_CSS must guard div contrast rules with :not(:has([data-chameleon-opaque-surface]))"
+    );
+
+    const makeMockStyle = (init = {}) => {
+      const store = { ...init };
+      return {
+        setProperty: (k, v, p) => { store[k] = { value: String(v), priority: p || "" }; },
+        removeProperty: (k) => { delete store[k]; },
+        getPropertyValue: (k) => (store[k] ? store[k].value : ""),
+        getPropertyPriority: (k) => (store[k] ? store[k].priority : ""),
+        _store: store
+      };
+    };
+    const makeEl = (tag, opts = {}) => {
+      const attrs = {};
+      const children = [];
+      const el = {
+        nodeType: 1,
+        tagName: tag.toUpperCase(),
+        isConnected: true,
+        children,
+        parentElement: null,
+        style: makeMockStyle(opts.inline || {}),
+        _computed: {
+          backgroundColor: opts.bg || "rgba(0, 0, 0, 0)",
+          backgroundImage: opts.bgImg || "none",
+          opacity: opts.opacity || "1",
+          position: opts.pos || "static",
+          isolation: opts.isolation || "auto"
+        },
+        _rect: opts.rect || { width: 1440, height: 900, top: 0, left: 0 },
+        get firstChild() { return children[0] || null; },
+        getBoundingClientRect: () => el._rect,
+        hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+        getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        removeAttribute: (k) => { delete attrs[k]; },
+        appendChild: (c) => { c.parentElement = el; children.push(c); return c; },
+        insertBefore: (c, ref) => {
+          c.parentElement = el;
+          const idx = ref ? children.indexOf(ref) : -1;
+          if (idx >= 0) children.splice(idx, 0, c);
+          else children.push(c);
+          return c;
+        },
+        remove: () => {
+          if (!el.parentElement) return;
+          const idx = el.parentElement.children.indexOf(el);
+          if (idx >= 0) el.parentElement.children.splice(idx, 1);
+          el.parentElement = null;
+        },
+        querySelectorAll: (sel) => {
+          const parts = String(sel || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+          const out = [];
+          const visit = (node) => {
+            for (const c of node.children || []) {
+              const cTag = (c.tagName || "").toLowerCase();
+              const cRole = (c.getAttribute("role") || "").toLowerCase();
+              const cAriaModal = (c.getAttribute("aria-modal") || "").toLowerCase();
+              const matched = parts.some((p) => (
+                p === cTag ||
+                (p === "[role='dialog']" && cRole === "dialog") ||
+                (p === "[role='alertdialog']" && cRole === "alertdialog") ||
+                (p === "[aria-modal='true']" && cAriaModal === "true")
+              ));
+              if (matched) out.push(c);
+              visit(c);
+            }
+          };
+          visit(el);
+          return out;
+        },
+        querySelector: () => null,
+        contains: (other) => other === el || children.some((c) => c === other || c.contains(other)),
+        classList: {
+          add: () => {},
+          remove: () => {},
+          contains: () => false
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {}
+      };
+      return el;
+    };
+
+    const htmlEl = makeEl("html", { bg: "rgb(255, 255, 255)" });
+    const bodyEl = makeEl("body", { bg: "rgb(255, 255, 255)" });
+    const outerWrap = makeEl("div", { bg: "rgb(255, 255, 255)", rect: { width: 1440, height: 900, top: 0, left: 0 } });
+    const mainEl = makeEl("main", { bg: "rgba(0, 0, 0, 0)", rect: { width: 1440, height: 3000, top: 0, left: 0 } });
+    const deepShell = makeEl("div", {
+      bg: "rgb(255, 255, 255)",
+      inline: { "background-color": { value: "rgb(255, 255, 255)", priority: "" } },
+      rect: { width: 1440, height: 3000, top: 0, left: 0 }
+    });
+    const bandSection = makeEl("div", { bg: "rgb(248, 248, 251)", rect: { width: 1440, height: 340, top: 200, left: 0 } });
+    const headerEl = makeEl("header", { bg: "rgb(255, 255, 255)", rect: { width: 1440, height: 120, top: 0, left: 0 } });
+    const narrowCard = makeEl("div", { bg: "rgb(255, 255, 255)", rect: { width: 420, height: 300, top: 300, left: 40 } });
+
+    // Late-hydrating SPA shell (initially transparent, receives opaque white bg after hydration)
+    const lateHydratedShell = makeEl("div", {
+      bg: "rgba(0, 0, 0, 0)",
+      rect: { width: 1440, height: 1400, top: 0, left: 0 }
+    });
+    const spacerContainer = makeEl("div", { bg: "rgba(0, 0, 0, 0)", rect: { width: 300, height: 40, top: 0, left: 0 } });
+    for (let i = 0; i < 1700; i++) {
+      spacerContainer.appendChild(makeEl("div", { bg: "rgba(0, 0, 0, 0)", rect: { width: 100, height: 20, top: 0, left: 0 } }));
+    }
+    const cookieDialog = makeEl("div", {
+      bg: "rgb(255, 255, 255)",
+      rect: { width: 360, height: 220, top: 640, left: 20 }
+    });
+    cookieDialog.setAttribute("role", "dialog");
+
+    bodyEl.appendChild(headerEl);
+    bodyEl.appendChild(outerWrap);
+    outerWrap.appendChild(mainEl);
+    mainEl.appendChild(deepShell);
+    deepShell.appendChild(lateHydratedShell);
+    deepShell.appendChild(bandSection);
+    deepShell.appendChild(narrowCard);
+    bodyEl.appendChild(spacerContainer);
+    bodyEl.appendChild(cookieDialog);
+
+    const mockDoc = {
+      documentElement: htmlEl,
+      body: bodyEl,
+      hidden: false,
+      createElement: (tag) => makeEl(tag),
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      getElementById: () => null,
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+    const mockWin = {
+      innerWidth: 1440,
+      innerHeight: 900,
+      getComputedStyle: (el) => el._computed,
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+
+    const renderer = RendererEngine.createBackgroundRenderer({
+      document: mockDoc,
+      window: mockWin,
+      fetchMediaRecord: async () => ({
+        found: true,
+        record: { id: "preset_aurora_webp", mediaType: "preset", gradient: "linear-gradient(#111,#222)" },
+        blob: null
+      }),
+      createObjectUrl: () => "blob:test"
+    });
+
+    await renderer.applySiteCustomizations({
+      enabled: true,
+      components: {
+        root_page: {
+          enabled: true,
+          mode: "mode-a",
+          activeMediaId: "preset_aurora_webp",
+          playlist: ["preset_aurora_webp"],
+          softenOpaqueWrappers: true,
+          backdropBlurPx: 0
+        }
+      }
+    }, { extensionEnabled: true });
+
+    assert.strictEqual(deepShell.style.getPropertyValue("background-color"), "transparent", "Deep full-viewport SPA shell must soften to transparent");
+    assert.strictEqual(bandSection.style.getPropertyValue("background-color"), "rgba(248, 248, 251, 0.26)", "Wide section band must soften to translucent tint");
+    assert.strictEqual(headerEl.style.getPropertyValue("background-color"), "", "Header must not be softened");
+    assert.strictEqual(narrowCard.style.getPropertyValue("background-color"), "", "Narrow card must not be softened");
+
+    // Live backdropBlurPx update on already-softened shells
+    await renderer.applySiteCustomizations({
+      enabled: true,
+      components: {
+        root_page: {
+          enabled: true,
+          mode: "mode-a",
+          activeMediaId: "preset_aurora_webp",
+          playlist: ["preset_aurora_webp"],
+          softenOpaqueWrappers: true,
+          backdropBlurPx: 10
+        }
+      }
+    }, { extensionEnabled: true });
+
+    assert.strictEqual(deepShell.style.getPropertyValue("backdrop-filter"), "blur(10px)", "Already-softened shell must apply updated backdropBlurPx");
+    assert.strictEqual(deepShell.style.getPropertyValue("background-color"), "rgba(255, 255, 255, 0.18)", "Full-viewport glass shell must use light 0.18 tint");
+
+    // Toggle softenOpaqueWrappers off cleanly restores original inline style
+    await renderer.applySiteCustomizations({
+      enabled: true,
+      components: {
+        root_page: {
+          enabled: true,
+          mode: "mode-a",
+          activeMediaId: "preset_aurora_webp",
+          playlist: ["preset_aurora_webp"],
+          softenOpaqueWrappers: false,
+          backdropBlurPx: 10
+        }
+      }
+    }, { extensionEnabled: true });
+
+    assert.strictEqual(deepShell.style.getPropertyValue("background-color"), "rgb(255, 255, 255)", "Disabling softenOpaqueWrappers must restore original inline background");
+    assert.strictEqual(deepShell.style.getPropertyValue("backdrop-filter"), "", "Disabling softenOpaqueWrappers must remove backdrop-filter");
+
+    // Re-enable with force-light contrast + late hydration + trailing [role="dialog"] cookie modal
+    await renderer.applySiteCustomizations({
+      enabled: true,
+      components: {
+        root_page: {
+          enabled: true,
+          mode: "mode-a",
+          activeMediaId: "preset_aurora_webp",
+          playlist: ["preset_aurora_webp"],
+          softenOpaqueWrappers: true,
+          textContrastMode: "force-light",
+          backdropBlurPx: 0
+        }
+      }
+    }, { extensionEnabled: true });
+
+    assert.strictEqual(
+      cookieDialog.getAttribute("data-chameleon-opaque-surface"),
+      "true",
+      "Trailing [role='dialog'] modal must receive opaque surface protection even past 1,700 preceding divs"
+    );
+    assert.strictEqual(lateHydratedShell.style.getPropertyValue("background-color"), "", "Initially transparent shell must stay untouched before hydration");
+    lateHydratedShell._computed.backgroundColor = "rgb(255, 255, 255)";
+    await new Promise((r) => setTimeout(r, 720));
+    assert.strictEqual(
+      lateHydratedShell.style.getPropertyValue("background-color"),
+      "transparent",
+      "One-shot hydration soften timer must catch late-hydrated opaque SPA shell"
+    );
+
+    renderer.destroyAll();
+    return "Verified nested shell softening, live backdropBlur updates, toggle-off restoration, trailing dialog protection, late-hydration soften pass, and div :has() contrast guard";
+  });
+
   const failed = results.filter((r) => r.status === "FAIL");
   const report = {
     suite: "Tier 1 — Node.js Unit Tests",
