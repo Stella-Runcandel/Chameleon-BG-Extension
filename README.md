@@ -4,7 +4,7 @@
 
 [**Install for Firefox →**](https://addons.mozilla.org/en-US/firefox/addon/chameleonbg-custom-backgrounds/)
 
-[![Firefox Add-ons](https://img.shields.io/badge/Firefox%20Add--ons-v2.5.0-FF7139?logo=firefox&logoColor=white)](https://addons.mozilla.org/en-US/firefox/addon/chameleonbg-custom-backgrounds/)
+[![Firefox Add-ons](https://img.shields.io/badge/Firefox%20Add--ons-v2.5.1-FF7139?logo=firefox&logoColor=white)](https://addons.mozilla.org/en-US/firefox/addon/chameleonbg-custom-backgrounds/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Privacy: Local Only](https://img.shields.io/badge/Privacy-100%25%20Local%20Only-16a34a.svg)](PRIVACY.md)
 

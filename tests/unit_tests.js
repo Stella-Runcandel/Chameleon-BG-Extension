@@ -1763,7 +1763,7 @@ async function runUnitTests() {
   await test("U36", "Firefox release has the production name, version, and add-on ID", async () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"));
     assert.strictEqual(manifest.name, "ChameleonBG — Custom Website Backgrounds");
-    assert.strictEqual(manifest.version, "2.5.0");
+    assert.strictEqual(manifest.version, "2.5.1");
     assert.strictEqual(manifest.browser_specific_settings.gecko.id, "chameleonbg@local.experimental");
     assert.strictEqual(manifest.action.default_title, "ChameleonBG Studio");
     assert(manifest.name.length <= 45);
@@ -2342,13 +2342,13 @@ async function runUnitTests() {
   });
 
   // 45. C3: Build scripts & Chromium/Firefox manifest version sync
-  await test("U45", "C3: Firefox and Chromium manifests and build scripts stay synced at 2.5.0 with dom3d-view.js", async () => {
+  await test("U45", "C3: Firefox and Chromium manifests and build scripts stay synced at 2.5.1 with dom3d-view.js", async () => {
     const ffManifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "manifest.json"), "utf8"));
     const crManifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "browser-ports", "chromium", "manifest.json"), "utf8"));
     const buildFfPy = fs.readFileSync(path.join(__dirname, "..", "scripts", "build_firefox.py"), "utf8");
     const buildCrPy = fs.readFileSync(path.join(__dirname, "..", "scripts", "build_chromium.py"), "utf8");
 
-    assert.strictEqual(ffManifest.version, "2.5.0", "Root Firefox manifest version must be 2.5.0");
+    assert.strictEqual(ffManifest.version, "2.5.1", "Root Firefox manifest version must be 2.5.1");
     assert.strictEqual(crManifest.version, ffManifest.version, "Chromium manifest version must match root manifest.json");
     assert(/^\d+\.\d+\.\d+$/.test(crManifest.version), "Version must be valid semver");
     assert.strictEqual(crManifest.background?.service_worker, "background.js", "Chromium manifest must define service_worker");

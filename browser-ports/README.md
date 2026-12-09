@@ -1,6 +1,6 @@
 # Browser ports
 
-The repository root is the **Firefox 2.5.0 source**. Its `manifest.json` uses Firefox's ordered `background.scripts` and should stay in place for the Firefox build.
+The repository root is the **Firefox 2.5.1 source**. Its `manifest.json` uses Firefox's ordered `background.scripts` and should stay in place for the Firefox build.
 
 ## Chromium browsers
 
@@ -19,9 +19,9 @@ python scripts/build_chromium.py
 python scripts/build_chromium.py --unpacked
 ```
 
-This creates `dist/chameleonbg-2.5.0-chromium.zip` (and, with `--unpacked`, `dist/chameleonbg-2.5.0-chromium-unpacked/`) using all shared extension files from the repository root and `browser-ports/chromium/manifest.json` as `manifest.json`.
+This creates `dist/chameleonbg-2.5.1-chromium.zip` (and, with `--unpacked`, `dist/chameleonbg-2.5.1-chromium-unpacked/`) using all shared extension files from the repository root and `browser-ports/chromium/manifest.json` as `manifest.json`.
 
-**Manual replacement:** Make a separate copy of the extension source folder. Copy `browser-ports/chromium/manifest.json` over the **root** `manifest.json` in that copy. The copied folder must still contain `background.js`, `storage-service.js`, `access-control.js`, `video-manager.js`, `dom3d-view.js`, all other extension source files, and `icons/`. Select that copied **root folder** (or the generated `dist/chameleonbg-2.5.0-chromium-unpacked/` folder) in the browser's **Load unpacked** dialog. Do not select `browser-ports/chromium` by itself. No other source file needs replacing for this initial port.
+**Manual replacement:** Make a separate copy of the extension source folder. Copy `browser-ports/chromium/manifest.json` over the **root** `manifest.json` in that copy. The copied folder must still contain `background.js`, `storage-service.js`, `access-control.js`, `video-manager.js`, `dom3d-view.js`, all other extension source files, and `icons/`. Select that copied **root folder** (or the generated `dist/chameleonbg-2.5.1-chromium-unpacked/` folder) in the browser's **Load unpacked** dialog. Do not select `browser-ports/chromium` by itself. No other source file needs replacing for this initial port.
 
 The replacement manifest swaps Firefox's `background.scripts` array for Chromium's Manifest V3 `background.service_worker` and removes Firefox-only `browser_specific_settings`. `background.js` already imports its shared scripts when it runs as a service worker. The permissions and site consent model remain the same.
 
