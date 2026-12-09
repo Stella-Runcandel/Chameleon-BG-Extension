@@ -199,12 +199,10 @@
   function generateHumanLabel(el, win = window) {
     if (!el || el.nodeType !== 1) return "Page Area";
     if (el.namespaceURI === "http://www.w3.org/2000/svg") {
-      return {
-        suitable: false,
-        recommendedMode: "none",
-        badgeText: "Can't put wallpaper here",
-        reason: "Vector graphics elements cannot hold a background. Try a larger section around it."
-      };
+      const ariaLabel = (typeof el.getAttribute === "function"
+        ? (el.getAttribute("aria-label") || el.getAttribute("title") || "")
+        : "").trim();
+      return ariaLabel ? `Vector Graphic (${truncateText(ariaLabel, 24)})` : "Vector Graphic";
     }
 
     const doc = el.ownerDocument || document;
@@ -229,7 +227,7 @@
       if (refEl) labelledByText = (refEl.textContent || "").trim().slice(0, 36);
     }
 
-    const classAndIdHint = `${el.id || ""} ${typeof el.className === "string" ? el.className : ""}`.toLowerCase();
+    const classAndIdHint = `${typeof el.id === "string" ? el.id : ""} ${typeof el.className === "string" ? el.className : ""}`.toLowerCase();
 
     if (tag === "header" || role === "banner" || /\b(site-header|masthead|topbar)\b/.test(classAndIdHint)) {
       return ariaLabel ? `Top Header (${truncateText(ariaLabel, 24)})` : "Top Header";
@@ -318,7 +316,10 @@
   }
 
   function extractStableId(el) {
-    const id = (el.id || "").trim();
+    const rawId = typeof el.id === "string"
+      ? el.id
+      : (typeof el.getAttribute === "function" ? (el.getAttribute("id") || "") : "");
+    const id = rawId.trim();
     if (!id || id.length > 64) return null;
     if (VOLATILE_ID_PATTERN.test(id)) return null;
     if (/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(id)) return id;
@@ -357,15 +358,6 @@
   function buildParentSignature(el, maxDepth = 4) {
     const chain = [];
     let curr = el.parentElement;
-    if (el.namespaceURI === "http://www.w3.org/2000/svg") {
-      return {
-        suitable: false,
-        recommendedMode: "none",
-        badgeText: "Can't put wallpaper here",
-        reason: "Vector graphics elements cannot hold a background. Try a larger section around it."
-      };
-    }
-
     const doc = el.ownerDocument || document;
     while (curr && curr !== doc.body && curr !== doc.documentElement && chain.length < maxDepth) {
       const tag = curr.tagName.toLowerCase();
@@ -410,17 +402,9 @@
   }
 
   function buildFallbackSelector(el) {
-    if (el.namespaceURI === "http://www.w3.org/2000/svg") {
-      return {
-        suitable: false,
-        recommendedMode: "none",
-        badgeText: "Can't put wallpaper here",
-        reason: "Vector graphics elements cannot hold a background. Try a larger section around it."
-      };
-    }
-
+    if (!el) return "body";
     const doc = el.ownerDocument || document;
-    if (!el || el === doc.body || el === doc.documentElement) return "body";
+    if (el === doc.body || el === doc.documentElement) return "body";
     const stableId = extractStableId(el);
     if (stableId && typeof CSS !== "undefined" && CSS.escape) {
       return `#${CSS.escape(stableId)}`;
@@ -499,7 +483,7 @@
     const framePrefix = context.frameSelector
       ? context.frameSelector.replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "").slice(0, 12) + "_"
       : "";
-    const slugBase = (stableId || baseLabel)
+    const slugBase = String(stableId || baseLabel || "component")
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "_")
       .replace(/^_+|_+$/g, "")
@@ -710,7 +694,7 @@
           element: null,
           score: 0,
           matchedSignals: [],
-          reason: "Invalid shadow root host selector."
+          reason: "Invalid iframe selector."
         };
       }
       if (!frameEl) {
@@ -785,15 +769,7 @@
         if (fallbackTarget && !candidates.includes(fallbackTarget)) {
           candidates.push(fallbackTarget);
         }
-      } catch (_) {
-        return {
-          status: "missing",
-          element: null,
-          score: 0,
-          matchedSignals: [],
-          reason: "Invalid shadow root host selector."
-        };
-      }
+      } catch (_) {}
     }
 
     const scored = [];
@@ -1160,15 +1136,7 @@
         if (res && res.element && !customizedElementToCompId.has(res.element)) {
           customizedElementToCompId.set(res.element, compId);
         }
-      } catch (_) {
-        return {
-          status: "missing",
-          element: null,
-          score: 0,
-          matchedSignals: [],
-          reason: "Invalid shadow root host selector."
-        };
-      }
+      } catch (_) {}
     }
 
     const nodes = [];
@@ -1550,16 +1518,7 @@
 
     function updateVisualHighlight(el, frameCtx = null) {
       if (!el || !highlightBox || !hudBadge) return;
-      if (el.namespaceURI === "http://www.w3.org/2000/svg") {
-      return {
-        suitable: false,
-        recommendedMode: "none",
-        badgeText: "Can't put wallpaper here",
-        reason: "Vector graphics elements cannot hold a background. Try a larger section around it."
-      };
-    }
-
-    const doc = el.ownerDocument || document;
+      const doc = el.ownerDocument || document;
       const win = doc.defaultView || window;
       const rawRect = el.getBoundingClientRect();
       const frameRect = frameCtx && frameCtx.frameEl ? frameCtx.frameEl.getBoundingClientRect() : { left: 0, top: 0 };
@@ -1762,15 +1721,7 @@
           entry.doc.removeEventListener("click", entry.clickFn, true);
           entry.doc.removeEventListener("keydown", onKeyDownCapture, true);
           entry.doc.removeEventListener("scroll", onScrollUpdate, { capture: true });
-        } catch (_) {
-        return {
-          status: "missing",
-          element: null,
-          score: 0,
-          matchedSignals: [],
-          reason: "Invalid shadow root host selector."
-        };
-      }
+        } catch (_) {}
       }
       boundFrameDocs.length = 0;
 

@@ -2809,17 +2809,30 @@ async function runUnitTests() {
       return el;
     };
     const headerEl = makeDomEl("header", "hdr", 1000, 80);
+    const svgPathEl = makeDomEl("path", "", 24, 24);
+    svgPathEl.namespaceURI = "http://www.w3.org/2000/svg";
+    svgPathEl.className = { baseVal: "icon-stroke" };
+    const svgEl = makeDomEl("svg", "", 32, 32, [svgPathEl]);
+    svgEl.namespaceURI = "http://www.w3.org/2000/svg";
+    svgEl.className = { baseVal: "brand-logo" };
+    svgEl.getAttribute = (a) => (a === "aria-label" ? "Site Logo" : null);
+    const formWithShadowedId = makeDomEl("form", "search-form", 320, 48);
+    formWithShadowedId.id = { tagName: "INPUT" }; // simulates <form><input name="id"></form>
+    formWithShadowedId.getAttribute = (a) => (a === "id" ? "search-form" : null);
     const disabledEl = makeDomEl("aside", "dis", 240, 400);
     const emptyEl = makeDomEl("footer", "emp", 1000, 80);
-    const bodyEl = makeDomEl("body", "bodyRoot", 1000, 800, [headerEl, disabledEl, emptyEl]);
+    const bodyEl = makeDomEl("body", "bodyRoot", 1000, 800, [headerEl, svgEl, formWithShadowedId, disabledEl, emptyEl]);
     mockDoc.body = bodyEl;
     mockDoc.documentElement = bodyEl;
-    mockDoc.querySelector = (sel) => (sel === "#hdr" ? headerEl : sel === "#dis" ? disabledEl : sel === "#emp" ? emptyEl : null);
+    mockDoc.querySelector = (sel) => {
+      if (sel === "[bad") throw new Error("SyntaxError: invalid selector");
+      return sel === "#hdr" ? headerEl : sel === "#dis" ? disabledEl : sel === "#emp" ? emptyEl : null;
+    };
     mockDoc.querySelectorAll = (sel) => {
       if (sel === "#hdr" || sel === "header") return [headerEl];
       if (sel === "#dis" || sel === "aside") return [disabledEl];
       if (sel === "#emp" || sel === "footer") return [emptyEl];
-      if (sel === "*" || sel.includes(",")) return [headerEl, disabledEl, emptyEl];
+      if (sel === "*" || sel.includes(",")) return [headerEl, svgEl, svgPathEl, formWithShadowedId, disabledEl, emptyEl];
       return [];
     };
     const mockWin = {
@@ -2839,6 +2852,7 @@ async function runUnitTests() {
       snap = SelectionEngine.captureDomTreeSnapshot(mockDoc, mockWin, {
         savedComponentsMap: {
           comp_hdr: { enabled: true, activeMediaId: "preset_aurora_webp", locator: { id: "comp_hdr", stableId: "hdr", tagName: "header", fallbackSelector: "#hdr" } },
+          comp_bad_fb: { enabled: true, activeMediaId: "preset_aurora_webp", locator: { id: "comp_bad_fb", stableId: "hdr", tagName: "header", fallbackSelector: "[bad" } },
           comp_dis: { enabled: false, activeMediaId: "preset_aurora_webp", locator: { id: "comp_dis", stableId: "dis", tagName: "aside", fallbackSelector: "#dis" } },
           comp_emp: { enabled: true, playlist: [], locator: { id: "comp_emp", stableId: "emp", tagName: "footer", fallbackSelector: "#emp" } }
         }
@@ -2847,10 +2861,21 @@ async function runUnitTests() {
       if (prevWin !== undefined) globalThis.window = prevWin; else delete globalThis.window;
       if (prevDoc !== undefined) globalThis.document = prevDoc; else delete globalThis.document;
     }
+    assert.strictEqual(snap.ok, true, "captureDomTreeSnapshot must succeed when SVG elements and invalid fallback selectors exist");
     const hdrNode = snap.nodes.find((n) => n.selector.includes("hdr"));
+    const svgNode = snap.nodes.find((n) => n.tag === "svg");
+    const pathNode = snap.nodes.find((n) => n.tag === "path");
+    const formNode = snap.nodes.find((n) => n.tag === "form");
     const disNode = snap.nodes.find((n) => n.selector.includes("dis"));
     const empNode = snap.nodes.find((n) => n.selector.includes("emp"));
     assert.strictEqual(hdrNode?.isCustomized, true, "Enabled component with activeMediaId must be marked isCustomized");
+    assert(svgNode, "SVG element must be included cleanly in 3D DOM snapshot");
+    assert.strictEqual(typeof svgNode.label, "string", "SVG human label must be a string");
+    assert.strictEqual(svgNode.suitability?.suitable, false, "SVG element must remain marked unsuitable for wallpaper");
+    assert(Array.isArray(svgNode.locator?.parentSignature), "SVG locator parentSignature must be an array");
+    assert.strictEqual(typeof svgNode.locator?.fallbackSelector, "string", "SVG locator fallbackSelector must be a string");
+    assert(pathNode && typeof pathNode.label === "string", "Nested SVG path node must serialize cleanly");
+    assert(formNode && formNode.locator?.stableId === "search-form", "Form with shadowed el.id must resolve stableId via attribute");
     assert.strictEqual(disNode?.isCustomized, false, "Disabled component must not be marked isCustomized");
     assert.strictEqual(empNode?.isCustomized, false, "Empty-media component must not be marked isCustomized");
 
