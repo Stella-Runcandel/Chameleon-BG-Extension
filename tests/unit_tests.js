@@ -817,7 +817,10 @@ async function runUnitTests() {
     assert(studioHtml.includes('id="btnOpenFullMediaLibrary"') && studioHtml.includes('id="libraryFullGrid"'), "Dedicated Media Library remains available");
     assert(!studioHtml.includes('id="studioMediaGrid"') || studioHtml.includes('<dialog id="editorMediaPickerDialog"'), "Integrated media grid must be contained in the on-demand dialog");
     assert(studioHtml.includes('id="settingsStorageCount"') && studioHtml.includes('id="settingsStorageBytes"'), "Privacy page shows current media storage summary");
-    return "Verified five Settings sections and sticky active navigation, structured map, on-demand picker, and dedicated library preservation";
+    assert(studioHtml.includes('<dialog id="supportConsentDialog"') && studioHtml.includes('id="btnSupportConsentDecline"') && studioHtml.includes('id="btnSupportConsentAccept"'), "External support links must gate behind a native confirmation dialog");
+    assert(studioHtml.includes('value="decline" id="btnSupportConsentDecline" class="btn" autofocus'), "Safe Decline action must be autofocused in the external support dialog");
+    assert(studioJs.includes("SUPPORT_PLATFORM_LINKS") && studioJs.includes('choice === "accept" && target'), "External support redirect must only open after explicit acceptance");
+    return "Verified five Settings sections and sticky active navigation, structured map, on-demand picker, support confirmation dialog, and dedicated library preservation";
   });
 
   await test("U13", "Media picker selection model and background-video controls are wired safely", async () => {

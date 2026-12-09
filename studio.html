@@ -939,17 +939,18 @@
             </div>
             <div class="settings-card settings-support-card" id="settingsSupportCard">
               <h4>Back development</h4>
-              <p class="settings-note">If you'd like to support development, choose a platform below. Support links only open when you click them.</p>
+              <p class="settings-note">If you'd like to support development, choose a platform below. Clicking a button opens a short confirmation notice before leaving ChameleonBG.</p>
               <div class="settings-inline-actions">
-                <a class="btn support-link support-link-patreon" id="btnSupportPatreon" href="https://www.patreon.com/cw/Stella_Labs" target="_blank" rel="noopener noreferrer">
+                <button type="button" class="btn support-link support-link-patreon" id="btnSupportPatreon" data-support-platform="patreon">
                   <svg class="patreon-icon" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                     <rect x="2.5" y="3" width="4" height="18" rx="1.2"></rect>
                     <circle cx="15" cy="9.5" r="6.5"></circle>
                   </svg>
                   <span>Support on Patreon</span>
-                </a>
-                <a class="btn support-link" id="btnSupportMe" href="https://ko-fi.com/stellalabs" target="_blank" rel="noopener noreferrer">Support on Ko-fi</a>
+                </button>
+                <button type="button" class="btn support-link" id="btnSupportMe" data-support-platform="kofi">Support on Ko-fi</button>
               </div>
+              <p class="settings-note support-disclosure-note">All ChameleonBG features are free—no payment is ever required. Payments are handled entirely by independent third-party platforms (Patreon or Ko-fi) and their payment processors under their own Terms of Service and Privacy Policies. You must be 18+ (or have explicit parent/guardian permission) to financially support development.</p>
             </div>
           </section>
         </div>
@@ -1010,6 +1011,31 @@
       </form>
     </div>
   </div>
+
+  <!-- EXTERNAL SUPPORT CONFIRMATION DIALOG -->
+  <dialog id="supportConsentDialog" class="support-consent-dialog" aria-labelledby="supportConsentHeading">
+    <div class="support-consent-shell">
+      <div class="support-consent-header">
+        <span class="settings-section-eyebrow">EXTERNAL SUPPORT NOTICE</span>
+        <h1 id="supportConsentHeading" class="support-consent-title">Before you leave ChameleonBG</h1>
+      </div>
+      <div class="support-consent-body">
+        <p class="support-consent-lead">
+          You are about to open <strong id="supportConsentPlatformName">Patreon</strong> in a new browser tab. Please review and confirm before continuing:
+        </p>
+        <ul class="support-consent-list">
+          <li><strong>100% Free &amp; Optional:</strong> All ChameleonBG features are completely free and open-source. Supporting development is strictly optional and does not unlock paywalled features.</li>
+          <li><strong>Third-Party Payment Processors:</strong> <span id="supportConsentPlatformInline">Patreon</span> is an independent third-party platform that handles accounts, billing, and payment processing through its own payment processors. ChameleonBG never collects or processes your payment information.</li>
+          <li><strong>18+ or Parent Permission &amp; Platform Terms:</strong> You must be <strong>at least 18 years old</strong>—or have <strong>explicit permission from a parent or legal guardian</strong>—to make any financial contribution, and you agree to follow <span id="supportConsentPlatformTos">Patreon's</span> Terms of Service and Privacy Policy.</li>
+        </ul>
+        <p class="support-consent-url">Destination: <code id="supportConsentDestinationUrl">https://www.patreon.com/cw/Stella_Labs</code></p>
+      </div>
+      <form method="dialog" class="support-consent-actions">
+        <button type="submit" value="decline" id="btnSupportConsentDecline" class="btn" autofocus>I Decline</button>
+        <button type="submit" value="accept" id="btnSupportConsentAccept" class="btn btn-primary">I Understand, Continue</button>
+      </form>
+    </div>
+  </dialog>
 
   <script src="storage-service.js"></script>
   <script src="video-manager.js"></script>

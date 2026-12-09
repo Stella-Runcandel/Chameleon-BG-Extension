@@ -3002,6 +3002,51 @@
         document.getElementById("settingsSupportCard")?.scrollIntoView({ block: "center", behavior: "smooth" });
       });
     });
+
+    const SUPPORT_PLATFORM_LINKS = Object.freeze({
+      patreon: Object.freeze({
+        name: "Patreon",
+        possessive: "Patreon's",
+        url: "https://www.patreon.com/cw/Stella_Labs"
+      }),
+      kofi: Object.freeze({
+        name: "Ko-fi",
+        possessive: "Ko-fi's",
+        url: "https://ko-fi.com/stellalabs"
+      })
+    });
+    let pendingSupportPlatformKey = null;
+    const supportConsentDialog = document.getElementById("supportConsentDialog");
+    const openSupportConsentDialog = (platformKey) => {
+      const target = SUPPORT_PLATFORM_LINKS[platformKey];
+      if (!target || !supportConsentDialog || typeof supportConsentDialog.showModal !== "function") return;
+      pendingSupportPlatformKey = platformKey;
+      const headingEl = document.getElementById("supportConsentHeading");
+      const nameEl = document.getElementById("supportConsentPlatformName");
+      const inlineEl = document.getElementById("supportConsentPlatformInline");
+      const tosEl = document.getElementById("supportConsentPlatformTos");
+      const urlEl = document.getElementById("supportConsentDestinationUrl");
+      if (headingEl) headingEl.textContent = `Leaving ChameleonBG for ${target.name}`;
+      if (nameEl) nameEl.textContent = target.name;
+      if (inlineEl) inlineEl.textContent = target.name;
+      if (tosEl) tosEl.textContent = target.possessive;
+      if (urlEl) urlEl.textContent = target.url;
+      supportConsentDialog.returnValue = "";
+      if (!supportConsentDialog.open) {
+        supportConsentDialog.showModal();
+      }
+    };
+    document.getElementById("btnSupportPatreon")?.addEventListener("click", () => openSupportConsentDialog("patreon"));
+    document.getElementById("btnSupportMe")?.addEventListener("click", () => openSupportConsentDialog("kofi"));
+    supportConsentDialog?.addEventListener("close", () => {
+      const choice = supportConsentDialog.returnValue;
+      supportConsentDialog.returnValue = "";
+      const target = pendingSupportPlatformKey ? SUPPORT_PLATFORM_LINKS[pendingSupportPlatformKey] : null;
+      pendingSupportPlatformKey = null;
+      if (choice === "accept" && target) {
+        window.open(target.url, "_blank", "noopener,noreferrer");
+      }
+    });
     document.getElementById("setStudioThemeMode")?.addEventListener("change", (event) => applyStudioTheme(event.target.value));
     for (const [id, view] of [["editorTabAreas", "areas"], ["editorTabAppearance", "appearance"]]) {
       const tab = document.getElementById(id);

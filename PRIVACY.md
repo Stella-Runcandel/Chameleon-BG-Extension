@@ -30,8 +30,10 @@ ChameleonBG **never runs on a website until you explicitly enable that site** an
 | `alarms` | Schedule local playlist rotations and background housekeeping. |
 | Optional `http://*/*` & `https://*/*` | Requested **at runtime** only when you explicitly turn ChameleonBG on for a website. Even if a broad host permission exists, ChameleonBG still enforces an exact-origin opt-in check before running. |
 
-## External Links
-Optional support links (**Ko-fi** and **Patreon**) in Settings only open those websites if you click them. ChameleonBG never sends any data to external services.
+## External Links & Optional Support
+- Optional support buttons (**Patreon** and **Ko-fi**) in **Settings → Support** display an in-app confirmation notice and only open the external site if you explicitly choose **I Understand, Continue**. ChameleonBG never sends any data to external services and never collects or processes payments.
+- **Third-Party Payment Processors & Terms:** Patreon and Ko-fi are independent third-party platforms that manage accounts, billing, and payment processing through their own payment processors under their own Terms of Service and Privacy Policies.
+- **18+ / Parent Permission:** All ChameleonBG features are free and open-source with no payment required. Any optional financial support is intended only for individuals who are **at least 18 years old** (or have **explicit permission from a parent or legal guardian**) and agree to follow the respective platform's Terms of Service.
 
 ## Your Controls & Data Deletion
 You are always in full control of your data:
