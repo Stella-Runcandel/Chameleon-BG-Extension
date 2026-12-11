@@ -860,6 +860,7 @@
       suitability: assessElementSuitability(rootDoc.body, win),
       locator: wholePageLocator,
       rect: { x: 2, y: 2, w: 96, h: 96 },
+      viewportRect: { x: 0, y: 0, w: 1, h: 1 },
       matchStatus: "matched",
       element: rootDoc.body
     });
@@ -967,6 +968,12 @@
         frameSelector: item.frameSelector
       });
       const mapRect = computeNormalizedMapRect(r, vw, vh);
+      const viewportRect = {
+        x: Number((r.left / vw).toFixed(4)),
+        y: Number((r.top / vh).toFixed(4)),
+        w: Number((r.width / vw).toFixed(4)),
+        h: Number((r.height / vh).toFixed(4))
+      };
 
       discovered.push({
         id: locator.id,
@@ -980,6 +987,7 @@
         suitability,
         locator,
         rect: mapRect,
+        viewportRect,
         matchStatus: "matched",
         element: el
       });
@@ -1003,23 +1011,55 @@
         discovered[existingIdx].matchReason = resolution.reason;
       } else {
         const fallbackGeom = savedComp.locator.geometry || { nx: 0.1, ny: 0.2, nw: 0.8, nh: 0.3 };
+        let liveRect = null;
+        if (resolution.element) {
+          try {
+            const rawElRect = resolution.element.getBoundingClientRect();
+            let offX = 0;
+            let offY = 0;
+            if (savedComp.locator.context?.frameSelector) {
+              const f = rootDoc.querySelector(savedComp.locator.context.frameSelector);
+              if (f) {
+                const fr = f.getBoundingClientRect();
+                offX = fr.left;
+                offY = fr.top;
+              }
+            }
+            liveRect = {
+              left: rawElRect.left + offX,
+              top: rawElRect.top + offY,
+              width: rawElRect.width,
+              height: rawElRect.height
+            };
+          } catch (_) { liveRect = null; }
+        }
         discovered.push({
           id: savedKey,
           label: savedComp.friendlyName || savedComp.locator.label || "Saved Component",
           category: resolution.status === "matched" ? "Saved Region" : `Unresolved (${resolution.status})`,
-          dimensionsText: resolution.element
-            ? `${Math.round(resolution.element.getBoundingClientRect().width)} × ${Math.round(resolution.element.getBoundingClientRect().height)} px`
+          dimensionsText: liveRect
+            ? `${Math.round(liveRect.width)} × ${Math.round(liveRect.height)} px`
             : `${fallbackGeom.widthPx || "?"} × ${fallbackGeom.heightPx || "?"} px`,
           suitability: resolution.element
             ? assessElementSuitability(resolution.element, (resolution.element.ownerDocument && resolution.element.ownerDocument.defaultView) || win)
             : { suitable: false, recommendedMode: "none", badgeText: resolution.status.toUpperCase(), reason: resolution.reason },
           locator: savedComp.locator,
-          rect: {
-            x: Math.max(4, Math.min(86, Math.round((fallbackGeom.nx || 0.1) * 90) + 4)),
-            y: Math.max(6, Math.min(84, Math.round((fallbackGeom.ny || 0.2) * 80) + 6)),
-            w: Math.max(16, Math.min(92, Math.round((fallbackGeom.nw || 0.7) * 90))),
-            h: Math.max(12, Math.min(84, Math.round((fallbackGeom.nh || 0.3) * 70)))
-          },
+          rect: liveRect
+            ? computeNormalizedMapRect({ ...liveRect, right: liveRect.left + liveRect.width, bottom: liveRect.top + liveRect.height }, vw, vh)
+            : {
+              x: Math.max(4, Math.min(86, Math.round((fallbackGeom.nx || 0.1) * 90) + 4)),
+              y: Math.max(6, Math.min(84, Math.round((fallbackGeom.ny || 0.2) * 80) + 6)),
+              w: Math.max(16, Math.min(92, Math.round((fallbackGeom.nw || 0.7) * 90))),
+              h: Math.max(12, Math.min(84, Math.round((fallbackGeom.nh || 0.3) * 70)))
+            },
+          viewportRect: liveRect
+            ? {
+              x: Number((liveRect.left / vw).toFixed(4)),
+              y: Number((liveRect.top / vh).toFixed(4)),
+              w: Number((liveRect.width / vw).toFixed(4)),
+              h: Number((liveRect.height / vh).toFixed(4))
+            }
+            : null,
           matchStatus: resolution.status,
           matchReason: resolution.reason,
           element: resolution.element || null

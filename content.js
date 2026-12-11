@@ -885,7 +885,7 @@
     const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD"]);
     const stack = document.body ? [document.body] : [];
     let visited = 0;
-    const MAX_NODES = 2200;
+    const MAX_NODES = 3500;
 
     while (stack.length > 0 && visited < MAX_NODES) {
       const el = stack.pop();

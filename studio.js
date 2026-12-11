@@ -129,6 +129,67 @@
   let previewSelectedMediaId = null;
   let previewRotationTimer = null;
   let previewCaptureRevision = 0;
+  let studioSnapshotState = {
+    tabId: null,
+    siteKey: "",
+    dataUrl: null,
+    overlayDataUrl: null,
+    viewportWidth: 0,
+    viewportHeight: 0,
+    lum: 0.7,
+    source: "none"
+  };
+  function resetStudioSnapshotState() {
+    studioSnapshotState = {
+      tabId: null,
+      siteKey: "",
+      dataUrl: null,
+      overlayDataUrl: null,
+      viewportWidth: 0,
+      viewportHeight: 0,
+      lum: 0.7,
+      source: "none"
+    };
+  }
+  function hasMatchingWebsiteSnapshot() {
+    const curOrigin = normalizeOrigin(targetSiteKey);
+    return Boolean(
+      studioSnapshotState.dataUrl &&
+      studioSnapshotState.tabId === targetTabId &&
+      studioSnapshotState.siteKey === curOrigin
+    );
+  }
+  async function refreshWebsiteSnapshotSilently(expectedEpoch = siteEpoch) {
+    if (!targetTabId) return;
+    const captureTabId = targetTabId;
+    const captureOrigin = normalizeOrigin(targetSiteKey);
+    try {
+      const domPaint = await sendTabMessage(captureTabId, { type: "CHAMELEON_CAPTURE_DOM_PAINT_SNAPSHOT" });
+      if (expectedEpoch !== siteEpoch || targetTabId !== captureTabId) return;
+      if (domPaint && domPaint.ok && typeof domPaint.dataUrl === "string" && domPaint.dataUrl.startsWith("data:image/")) {
+        const vw = Number(domPaint.viewport?.width) || studioSnapshotState.viewportWidth || 0;
+        const vh = Number(domPaint.viewport?.height) || studioSnapshotState.viewportHeight || 0;
+        const lum = await probeSnapshotBrightness(domPaint.dataUrl);
+        if (expectedEpoch !== siteEpoch || targetTabId !== captureTabId) return;
+        studioSnapshotState = {
+          tabId: captureTabId,
+          siteKey: captureOrigin,
+          dataUrl: domPaint.dataUrl,
+          overlayDataUrl: (typeof domPaint.overlayDataUrl === "string" && domPaint.overlayDataUrl.startsWith("data:image/png"))
+            ? domPaint.overlayDataUrl
+            : null,
+          viewportWidth: vw,
+          viewportHeight: vh,
+          lum,
+          source: "domPaint"
+        };
+        latestSnapshotLum = lum;
+        if (currentView === "editor" && centerMapViewMode === "outline") {
+          renderCenterLayoutMap();
+        }
+      }
+    } catch (_) {}
+  }
   let studioReady = false;
   let pickerContextRole = null;
   let prePickerWorkingSnapshot = null;
@@ -432,6 +493,7 @@
       } else {
         mapNotice.hidden = true;
       }
+      refreshWebsiteSnapshotSilently(syncEpoch).catch(() => {});
     } else {
       detectedComponents = getDefaultSchematicComponents();
       mapNotice.textContent = "Reload the target webpage tab to connect live component inspection.";
@@ -571,20 +633,29 @@
         ? customName
         : `${customName} (${Math.round(framing.zoom)}%)`;
     }
-    const activeLayerItem = document.querySelector(`.preview-layer-item[data-group-id="${cfg.id}"] > *`) ||
-      document.querySelector("#mediaFramingVisual > *");
+    const activeLayerItem = cfg.id
+      ? document.querySelector(`.preview-area-layer[data-comp-id="${selectedCompId}"] .preview-layer-item[data-group-id="${cfg.id}"] > *`)
+      : null;
     if (activeLayerItem) {
       applyMediaLayerStylesToNode(activeLayerItem, cfg);
     }
-    document.querySelectorAll(".preview-layer-item").forEach((node) => {
-      node.classList.toggle("is-selected", node.dataset.groupId === cfg.id);
+    document.querySelectorAll(".preview-area-layer").forEach((areaNode) => {
+      areaNode.classList.toggle("is-active-area", areaNode.dataset.compId === selectedCompId);
     });
-    const veil = document.querySelector("#mediaFramingVisual .preview-dimmer-veil");
-    if (veil) {
-      const hasBg = ChameleonStorageService.hasFullAreaBackground(groups);
+    document.querySelectorAll(".preview-layer-item").forEach((node) => {
+      const match = node.dataset.compId === selectedCompId && node.dataset.groupId === cfg.id;
+      node.classList.toggle("is-selected", match);
+    });
+    document.querySelectorAll("#mediaFramingVisual .preview-area-layer").forEach((areaNode) => {
+      const areaId = areaNode.dataset.compId;
+      const areaCfg = workingSiteConfig.components?.[areaId] || {};
+      const areaGroups = ChameleonStorageService.getComponentGroups(areaCfg);
+      const veil = areaNode.querySelector(".preview-dimmer-veil");
+      if (!veil) return;
+      const hasBg = ChameleonStorageService.hasFullAreaBackground(areaGroups);
       if (hasBg) {
-        const tintAlpha = Math.max(0, Math.min(0.85, Number(compCfg.tintOpacity ?? 20) / 100));
-        const hex = String(compCfg.tintColor || "#0f172a").replace("#", "");
+        const tintAlpha = Math.max(0, Math.min(0.85, Number(areaCfg.tintOpacity ?? 20) / 100));
+        const hex = String(areaCfg.tintColor || "#0f172a").replace("#", "");
         const r = parseInt(hex.slice(0, 2), 16) || 15;
         const g = parseInt(hex.slice(2, 4), 16) || 23;
         const b = parseInt(hex.slice(4, 6), 16) || 42;
@@ -594,9 +665,17 @@
         veil.style.backgroundColor = "transparent";
         veil.hidden = true;
       }
-    }
+    });
+    const hasAnyLayerOnCanvas = Boolean(document.querySelector("#mediaFramingVisual .preview-layer-item"));
     const targetRegion = document.getElementById("previewTargetRegion");
-    if (targetRegion) targetRegion.classList.toggle("is-draggable", Boolean(activeLayerItem));
+    if (targetRegion) targetRegion.classList.toggle("is-draggable", hasAnyLayerOnCanvas);
+    if (!activeLayerItem && frameHeading) {
+      const areaComp = detectedComponents.find((item) => item.id === selectedCompId);
+      frameHeading.textContent = `Select a layer on ${areaComp?.label || "page"}`;
+      if (prevNote) {
+        prevNote.textContent = "This area has no layers yet. Click any customized area or guide pill to edit it, or add media in Visual Editor.";
+      }
+    }
   }
 
   function setMediaFramingControlsEnabled(enabled) {
@@ -613,6 +692,14 @@
 
   let latestSnapshotLum = null;
 
+  function selectAreaInPreview(compId) {
+    if (!compId) return;
+    selectedCompId = compId;
+    selectedGroupId = null;
+    previewSelectedMediaId = null;
+    renderAllPanels();
+  }
+
   function renderPreviewRegionGuides() {
     const guidesEl = document.getElementById("previewRegionGuides");
     const chk = document.getElementById("chkPreviewShowGuides");
@@ -623,23 +710,37 @@
     if (!showGuides) return;
 
     const regions = detectedComponents
-      .filter((comp) => comp.id !== "root_page" && (comp.locator?.geometry || comp.rect))
-      .map((comp) => ({ comp, rect: getComponentMapRect(comp) }))
-      .filter(({ rect }) => [rect.x, rect.y, rect.w, rect.h].every(Number.isFinite) && rect.w > 0.01 && rect.h > 0.01)
-      .slice(0, 12);
+      .filter((comp) => comp.id !== "root_page" && (comp.viewportRect || comp.locator?.geometry || comp.rect))
+      .map((comp) => {
+        const r = getComponentMapRect(comp);
+        const x0 = Math.max(0, Math.min(1, r.x));
+        const x1 = Math.max(0, Math.min(1, r.x + r.w));
+        const y0 = Math.max(0, Math.min(1, r.y));
+        const y1 = Math.max(0, Math.min(1, r.y + r.h));
+        return { comp, left: x0 * 100, top: y0 * 100, width: (x1 - x0) * 100, height: (y1 - y0) * 100 };
+      })
+      .filter((item) => item.width >= 1 && item.height >= 1)
+      .slice(0, 14);
 
-    for (const { comp, rect } of regions) {
+    for (const { comp, left, top, width, height } of regions) {
       const box = document.createElement("div");
       const isSelectedArea = comp.id === selectedCompId;
       box.className = `preview-guide-box${isSelectedArea ? " is-target-area" : ""}`;
-      box.style.left = `${Math.max(0, Math.min(100, rect.x * 100))}%`;
-      box.style.top = `${Math.max(0, Math.min(100, rect.y * 100))}%`;
-      box.style.width = `${Math.max(1, Math.min(100, rect.w * 100))}%`;
-      box.style.height = `${Math.max(1, Math.min(100, rect.h * 100))}%`;
-      if (rect.w >= 0.12 && rect.h >= 0.04) {
-        const tag = document.createElement("span");
+      box.style.left = `${left}%`;
+      box.style.top = `${top}%`;
+      box.style.width = `${width}%`;
+      box.style.height = `${height}%`;
+      if (width >= 12 && height >= 4) {
+        const tag = document.createElement("button");
+        tag.type = "button";
         tag.className = "preview-guide-label";
         tag.textContent = getComponentDisplayLabel(comp);
+        tag.title = `Switch Preview focus to ${getComponentDisplayLabel(comp)}`;
+        tag.addEventListener("pointerdown", (e) => e.stopPropagation());
+        tag.addEventListener("click", (e) => {
+          e.stopPropagation();
+          selectAreaInPreview(comp.id);
+        });
         box.appendChild(tag);
       }
       guidesEl.appendChild(box);
@@ -787,17 +888,41 @@
     }, seconds * 1000);
   }
 
+  function computeCompPreviewViewportBox(compId) {
+    if (!compId || compId === "root_page") {
+      return { left: 0, top: 0, width: 100, height: 100, area: 10000 };
+    }
+    const comp = detectedComponents.find((item) => item.id === compId);
+    if (!comp) return null;
+    const rect = getComponentMapRect(comp);
+    const x0 = Math.max(0, Math.min(1, rect.x));
+    const x1 = Math.max(0, Math.min(1, rect.x + rect.w));
+    const y0 = Math.max(0, Math.min(1, rect.y));
+    const y1 = Math.max(0, Math.min(1, rect.y + rect.h));
+    const width = (x1 - x0) * 100;
+    const height = (y1 - y0) * 100;
+    return { left: x0 * 100, top: y0 * 100, width, height, area: width * height };
+  }
+
   async function renderMediaFramingPreview() {
     const revision = ++framingPreviewRevision;
     const visual = document.getElementById("mediaFramingVisual");
     const notice = document.getElementById("mediaFramingNotice");
     const chooseButton = document.getElementById("btnChoosePreviewBackground");
+    const targetRegion = document.getElementById("previewTargetRegion");
+    if (targetRegion) {
+      targetRegion.style.left = "0%";
+      targetRegion.style.top = "0%";
+      targetRegion.style.width = "100%";
+      targetRegion.style.height = "100%";
+      targetRegion.hidden = false;
+    }
     const comp = detectedComponents.find((item) => item.id === selectedCompId) || detectedComponents[0];
     document.getElementById("mediaFramingAreaName").textContent = comp?.label || "Selected area";
-    const compCfg = workingSiteConfig.components?.[selectedCompId] || {};
-    const groups = ChameleonStorageService.getComponentGroups(compCfg)
+    const selectedCompCfg = workingSiteConfig.components?.[selectedCompId] || {};
+    const selectedGroups = ChameleonStorageService.getComponentGroups(selectedCompCfg)
       .filter((g) => g && g.enabled !== false && (g.activeMediaId || (Array.isArray(g.playlist) && g.playlist.length > 0)));
-    syncPreviewLayerSelector(groups);
+    syncPreviewLayerSelector(selectedGroups);
     const ids = updatePreviewMediaChoices();
     schedulePreviewRotation(ids);
     visual.replaceChildren();
@@ -806,81 +931,140 @@
     releaseFramingPreviewUrl();
     renderPreviewRegionGuides();
     updateMediaFramingVisual();
-    if (!groups.length || !previewSelectedMediaId) {
-      notice.textContent = "Choose a background or sticker for this area to see it here.";
-      notice.hidden = false;
-      chooseButton.hidden = false;
+
+    const areaEntries = [];
+    for (const [compId, cfgEntry] of Object.entries(workingSiteConfig.components || {})) {
+      if (!cfgEntry) continue;
+      const activeGrps = ChameleonStorageService.getComponentGroups(cfgEntry)
+        .filter((g) => g && g.enabled !== false && (g.activeMediaId || (Array.isArray(g.playlist) && g.playlist.length > 0)));
+      if (!activeGrps.length) continue;
+      const box = computeCompPreviewViewportBox(compId);
+      if (!box || box.width < 1 || box.height < 1) continue;
+      areaEntries.push({ compId, compCfg: cfgEntry, groups: activeGrps, box });
+    }
+    areaEntries.sort((a, b) => {
+      if (a.compId === "root_page" && b.compId !== "root_page") return -1;
+      if (b.compId === "root_page" && a.compId !== "root_page") return 1;
+      return b.box.area - a.box.area;
+    });
+
+    const hasSnap = hasMatchingWebsiteSnapshot() || Boolean(document.getElementById("previewSnapshotImage")?.getAttribute("src"));
+    if (!areaEntries.length) {
+      if (hasSnap) {
+        notice.hidden = true;
+        chooseButton.hidden = true;
+      } else {
+        notice.textContent = "Choose a background or sticker for this area to see it here.";
+        notice.hidden = false;
+        chooseButton.hidden = false;
+      }
       return;
     }
-    notice.textContent = "Loading preview…";
-    notice.hidden = false;
+
+    if (!hasSnap) {
+      notice.textContent = "Loading preview…";
+      notice.hidden = false;
+    } else {
+      notice.hidden = true;
+    }
     chooseButton.hidden = true;
+
     try {
-      const hasBg = ChameleonStorageService.hasFullAreaBackground(groups);
-      let bgOrder = 0;
-      let stickerOrder = 0;
-      const loadedNodes = [];
-      for (const grp of groups) {
-        const isSelectedGrp = grp.id === selectedGroupId;
-        const mediaId = isSelectedGrp
-          ? (previewSelectedMediaId || grp.activeMediaId || grp.playlist?.[0])
-          : (grp.activeMediaId || grp.playlist?.[0]);
-        if (!mediaId) continue;
-        const record = await ChameleonStorageService.getMediaRecordWithBlob(mediaId);
-        if (revision !== framingPreviewRevision || currentView !== "preview") return;
-        if (!record || (record.mediaType !== "preset" && !record.blob)) continue;
+      const renderedAreas = [];
+      for (let idx = 0; idx < areaEntries.length; idx++) {
+        const entry = areaEntries[idx];
+        const isSelectedArea = entry.compId === selectedCompId;
+        const hasBg = ChameleonStorageService.hasFullAreaBackground(entry.groups);
+        let bgOrder = 0;
+        let stickerOrder = 0;
+        const loadedNodes = [];
+        for (const grp of entry.groups) {
+          const isSelectedGrp = isSelectedArea && grp.id === selectedGroupId;
+          const mediaId = isSelectedGrp
+            ? (previewSelectedMediaId || grp.activeMediaId || grp.playlist?.[0])
+            : (grp.activeMediaId || grp.playlist?.[0]);
+          if (!mediaId) continue;
+          const record = await ChameleonStorageService.getMediaRecordWithBlob(mediaId);
+          if (revision !== framingPreviewRevision || currentView !== "preview") return;
+          if (!record || (record.mediaType !== "preset" && !record.blob)) continue;
 
-        const wrap = document.createElement("div");
-        wrap.className = `preview-layer-item${isSelectedGrp ? " is-selected" : ""}`;
-        wrap.dataset.groupId = grp.id;
-        const role = getGroupRole(grp);
-        wrap.style.zIndex = String(role === "background" ? (bgOrder++) : (200 + (stickerOrder++)));
+          const wrap = document.createElement("div");
+          wrap.className = `preview-layer-item${isSelectedGrp ? " is-selected" : ""}`;
+          wrap.dataset.compId = entry.compId;
+          wrap.dataset.groupId = grp.id;
+          const role = getGroupRole(grp);
+          wrap.style.zIndex = String(role === "background" ? (bgOrder++) : (200 + (stickerOrder++)));
 
-        let media;
-        if (record.mediaType === "preset") {
-          media = document.createElement("div");
-          media.className = "media-framing-preset";
-          media.style.background = record.gradient;
-        } else {
-          media = document.createElement(record.mediaType === "video" ? "video" : "img");
-          const objUrl = URL.createObjectURL(record.blob);
-          framingPreviewUrls.add(objUrl);
-          media.src = objUrl;
-          if (record.mediaType === "video") {
-            media.controls = isSelectedGrp && groups.length === 1;
-            media.muted = true;
-            media.loop = true;
-            media.preload = "metadata";
+          let media;
+          if (record.mediaType === "preset") {
+            media = document.createElement("div");
+            media.className = "media-framing-preset";
+            media.style.background = record.gradient;
           } else {
-            media.alt = record.name || "Selected layer";
+            media = document.createElement(record.mediaType === "video" ? "video" : "img");
+            const objUrl = URL.createObjectURL(record.blob);
+            framingPreviewUrls.add(objUrl);
+            media.src = objUrl;
+            if (record.mediaType === "video") {
+              media.controls = isSelectedGrp && entry.groups.length === 1;
+              media.muted = true;
+              media.loop = true;
+              media.preload = "metadata";
+            } else {
+              media.alt = record.name || "Selected layer";
+            }
           }
+          media.draggable = false;
+          applyMediaLayerStylesToNode(media, grp);
+          wrap.appendChild(media);
+          loadedNodes.push(wrap);
         }
-        media.draggable = false;
-        applyMediaLayerStylesToNode(media, grp);
-        wrap.appendChild(media);
-        loadedNodes.push(wrap);
+
+        if (!loadedNodes.length) continue;
+        const areaWrap = document.createElement("div");
+        areaWrap.className = `preview-area-layer${isSelectedArea ? " is-active-area" : ""}`;
+        areaWrap.dataset.compId = entry.compId;
+        areaWrap.style.left = `${entry.box.left}%`;
+        areaWrap.style.top = `${entry.box.top}%`;
+        areaWrap.style.width = `${entry.box.width}%`;
+        areaWrap.style.height = `${entry.box.height}%`;
+        areaWrap.style.zIndex = String(entry.compId === "root_page" ? 1 : (10 + idx * 10));
+        for (const node of loadedNodes) areaWrap.appendChild(node);
+
+        const veil = document.createElement("div");
+        veil.className = "preview-dimmer-veil";
+        veil.hidden = !hasBg;
+        areaWrap.appendChild(veil);
+        renderedAreas.push(areaWrap);
       }
 
-      if (!loadedNodes.length) {
-        notice.textContent = "Assigned media is missing from your library. Choose another item.";
-        chooseButton.hidden = false;
+      if (!renderedAreas.length) {
+        if (hasSnap) {
+          notice.hidden = true;
+          chooseButton.hidden = true;
+        } else {
+          notice.textContent = "Assigned media is missing from your library. Choose another item.";
+          notice.hidden = false;
+          chooseButton.hidden = false;
+        }
         return;
       }
 
-      for (const node of loadedNodes) visual.appendChild(node);
-      const veil = document.createElement("div");
-      veil.className = "preview-dimmer-veil";
-      veil.hidden = !hasBg;
-      visual.appendChild(veil);
-
+      for (const areaEl of renderedAreas) visual.appendChild(areaEl);
       visual.hidden = false;
       notice.hidden = true;
-      setMediaFramingControlsEnabled(true);
+      chooseButton.hidden = true;
+      setMediaFramingControlsEnabled(selectedGroups.length > 0 && Boolean(previewSelectedMediaId));
       updateMediaFramingVisual();
     } catch (_) {
       if (revision === framingPreviewRevision) {
-        notice.textContent = "Preview could not load. Choose another background or try again.";
-        chooseButton.hidden = false;
+        if (!hasSnap) {
+          notice.textContent = "Preview could not load. Choose another background or try again.";
+          notice.hidden = false;
+          chooseButton.hidden = false;
+        } else {
+          notice.hidden = true;
+        }
       }
     }
   }
@@ -915,22 +1099,21 @@
         throw new Error("The website tab changed. Return to the editor and select the site again.");
       }
       windowId = tab.windowId;
-      const bounds = await sendTabMessage(targetTabId, { type: "CHAMELEON_GET_PREVIEW_BOUNDS", compId: selectedCompId });
-      if (!bounds.ok || !bounds.viewport) throw new Error("The selected website is not ready for preview.");
-      const width = Number(bounds.viewport.width);
-      const height = Number(bounds.viewport.height);
+      let width = studioSnapshotState.viewportWidth;
+      let height = studioSnapshotState.viewportHeight;
+      if (!width || !height || forceRefresh) {
+        const bounds = await sendTabMessage(targetTabId, { type: "CHAMELEON_GET_PREVIEW_BOUNDS", compId: "root_page" });
+        if (!bounds.ok || !bounds.viewport) throw new Error("The selected website is not ready for preview.");
+        width = Number(bounds.viewport.width);
+        height = Number(bounds.viewport.height);
+      }
       document.getElementById("mediaFramingStage").style.aspectRatio = `${width} / ${height}`;
       const region = document.getElementById("previewTargetRegion");
-      const rect = ChameleonStorageService.projectPreviewRect(bounds.rect, width, height);
-      if (rect) {
-        region.style.left = `${rect.x}%`;
-        region.style.top = `${rect.y}%`;
-        region.style.width = `${rect.width}%`;
-        region.style.height = `${rect.height}%`;
-        region.hidden = false;
-      } else {
-        region.hidden = true;
-      }
+      region.style.left = "0%";
+      region.style.top = "0%";
+      region.style.width = "100%";
+      region.style.height = "100%";
+      region.hidden = false;
 
       let dataUrl = null;
       let overlayDataUrl = null;
@@ -942,8 +1125,15 @@
         } catch (_) {}
       };
       let captureSource = "none";
+      // 0. Reuse in-memory Studio snapshot immediately when available & not forcing refresh.
+      if (!forceRefresh && hasMatchingWebsiteSnapshot()) {
+        dataUrl = studioSnapshotState.dataUrl;
+        overlayDataUrl = studioSnapshotState.overlayDataUrl;
+        captureSource = studioSnapshotState.source || "domPaint";
+        usedCached = true;
+      }
       // 1. Prefer the snapshot silently captured when opening Studio or picking an area (zero tab flash!).
-      if (!forceRefresh) {
+      if (!dataUrl && !forceRefresh) {
         const cached = await sendRuntimeMessage({
           type: "CHAMELEON_GET_CACHED_PREVIEW_SNAPSHOT",
           tabId: targetTabId,
@@ -993,16 +1183,18 @@
           dataUrl = null;
         }
       }
-      // 4. Zero-flash live DOM Paint Snapshot inside content script when Firefox MV3 withholds captureVisibleTab/activeTab.
-      if (!dataUrl) {
+      // 4. Zero-flash live DOM Paint Snapshot inside content script (gives both base + transparent overlay PNG!).
+      if (!dataUrl || !overlayDataUrl) {
         try {
           const domPaint = await sendTabMessage(targetTabId, { type: "CHAMELEON_CAPTURE_DOM_PAINT_SNAPSHOT" });
-          if (domPaint && domPaint.ok && typeof domPaint.dataUrl === "string" && domPaint.dataUrl.startsWith("data:image/")) {
-            dataUrl = domPaint.dataUrl;
+          if (domPaint && domPaint.ok) {
             if (typeof domPaint.overlayDataUrl === "string" && domPaint.overlayDataUrl.startsWith("data:image/png")) {
               overlayDataUrl = domPaint.overlayDataUrl;
             }
-            captureSource = "domPaint";
+            if (!dataUrl && typeof domPaint.dataUrl === "string" && domPaint.dataUrl.startsWith("data:image/")) {
+              dataUrl = domPaint.dataUrl;
+              captureSource = "domPaint";
+            }
           }
         } catch (_) {}
       }
@@ -1027,15 +1219,21 @@
         overlay.draggable = false;
       }
       latestSnapshotLum = await probeSnapshotBrightness(dataUrl);
+      studioSnapshotState = {
+        tabId: targetTabId,
+        siteKey: normalizeOrigin(targetSiteKey),
+        dataUrl,
+        overlayDataUrl,
+        viewportWidth: width,
+        viewportHeight: height,
+        lum: latestSnapshotLum,
+        source: captureSource
+      };
       applyPreviewOverlayAppearance();
       renderPreviewRegionGuides();
-      if (rect) {
-        status.textContent = "Snapshot ready · live synced";
-        status.title = "Website preview ready. Framing changes update the live tab automatically.";
-      } else {
-        status.textContent = "Area off-screen · scroll tab & capture";
-        status.title = "The selected area is outside the visible page. Scroll it into view and click Website snapshot capture.";
-      }
+      renderMediaFramingPreview();
+      status.textContent = "Snapshot ready · live synced";
+      status.title = "Website preview ready. Framing changes update the live tab automatically.";
     } catch (error) {
       if (revision === previewCaptureRevision && currentView === "preview") {
         const rawMsg = String(error?.message || error || "");
@@ -1202,6 +1400,10 @@
   }
 
   function getComponentMapRect(comp) {
+    const vp = comp?.viewportRect;
+    if (vp && [vp.x, vp.y, vp.w, vp.h].every(Number.isFinite)) {
+      return { x: vp.x, y: vp.y, w: vp.w, h: vp.h };
+    }
     const geom = comp?.locator?.geometry;
     if (geom && [geom.nx, geom.ny, geom.nw, geom.nh].every(Number.isFinite)) {
       return { x: geom.nx, y: geom.ny, w: geom.nw, h: geom.nh };
@@ -1350,40 +1552,14 @@
 
   function projectOutlineRegions(rawRegions) {
     if (!Array.isArray(rawRegions) || rawRegions.length === 0) {
-      return { regions: [], spanY: 1 };
+      return { regions: [], hasOffscreenOnly: false };
     }
-    const horizontallyInView = rawRegions.filter(({ rect }) => (rect.x + rect.w) > 0.01 && rect.x < 0.99);
-    const activeRegions = horizontallyInView.length > 0 ? horizontallyInView : rawRegions;
-    let minX = 0;
-    let spanX = 1;
-    if (horizontallyInView.length === 0) {
-      minX = Math.min(...activeRegions.map(({ rect }) => rect.x));
-      const maxX = Math.max(...activeRegions.map(({ rect }) => rect.x + rect.w));
-      spanX = Math.max(0.25, maxX - minX);
-    }
-
-    const hasViewportRegions = activeRegions.some(({ rect }) => rect.y < 0.96 && (rect.y + rect.h) > 0.04);
-    const originY = hasViewportRegions
-      ? 0
-      : Math.max(0, Math.min(...activeRegions.map(({ rect }) => rect.y)) - 0.04);
-    const hasBelowFoldStarts = activeRegions.some(({ rect }) => rect.y >= 0.96 && rect.y < originY + 3.8);
-
-    let spanY = 1;
-    if (hasBelowFoldStarts || !hasViewportRegions) {
-      const relevant = activeRegions.filter(({ rect }) => (rect.y + rect.h) > originY + 0.02 && rect.y < originY + 3.8);
-      if (relevant.length > 0) {
-        const cappedBottoms = relevant.map(({ rect }) => Math.min(rect.y + Math.min(rect.h, 1.05), originY + 3.4));
-        const startPlusMin = relevant.map(({ rect }) => Math.min(rect.y + 0.28, originY + 3.4));
-        spanY = Math.max(1, Math.min(3.4, Math.max(...cappedBottoms, ...startPlusMin) - originY));
-      }
-    }
-
-    const projected = activeRegions
+    const inViewport = rawRegions
       .map(({ comp, rect }) => {
-        const x0 = Math.max(0, Math.min(1, (rect.x - minX) / spanX));
-        const x1 = Math.max(0, Math.min(1, (rect.x + rect.w - minX) / spanX));
-        const y0 = Math.max(0, Math.min(1, (rect.y - originY) / spanY));
-        const y1 = Math.max(0, Math.min(1, (rect.y + rect.h - originY) / spanY));
+        const x0 = Math.max(0, Math.min(1, rect.x));
+        const x1 = Math.max(0, Math.min(1, rect.x + rect.w));
+        const y0 = Math.max(0, Math.min(1, rect.y));
+        const y1 = Math.max(0, Math.min(1, rect.y + rect.h));
         const left = x0 * 100;
         const top = y0 * 100;
         const width = (x1 - x0) * 100;
@@ -1393,10 +1569,33 @@
       .filter((item) => item.width >= 1 && item.height >= 1)
       .sort((a, b) => b.area - a.area);
 
-    const visible = projected.slice(0, 20);
-    const selected = projected.find((item) => item.comp.id === selectedCompId);
-    if (selected && !visible.includes(selected)) visible.push(selected);
-    return { regions: visible, spanY };
+    if (inViewport.length > 0) {
+      const visible = inViewport.slice(0, 20);
+      const selected = inViewport.find((item) => item.comp.id === selectedCompId);
+      if (selected && !visible.includes(selected)) visible.push(selected);
+      return { regions: visible, hasOffscreenOnly: false };
+    }
+
+    const valid = rawRegions.filter(({ rect }) => rect.w > 0 && rect.h > 0);
+    if (valid.length === 0) return { regions: [], hasOffscreenOnly: false };
+    const minY = Math.max(0, Math.min(...valid.map(({ rect }) => rect.y)) - 0.04);
+    const maxY = Math.min(minY + 3.0, Math.max(...valid.map(({ rect }) => rect.y + Math.min(rect.h, 1.0))));
+    const spanY = Math.max(1, maxY - minY);
+    const fallback = valid
+      .map(({ comp, rect }) => {
+        const x0 = Math.max(0, Math.min(1, rect.x));
+        const x1 = Math.max(0, Math.min(1, rect.x + rect.w));
+        const y0 = Math.max(0, Math.min(1, (rect.y - minY) / spanY));
+        const y1 = Math.max(0, Math.min(1, (rect.y + rect.h - minY) / spanY));
+        const left = x0 * 100;
+        const top = y0 * 100;
+        const width = (x1 - x0) * 100;
+        const height = (y1 - y0) * 100;
+        return { comp, left, top, width, height, area: width * height };
+      })
+      .filter((item) => item.width >= 1 && item.height >= 1)
+      .sort((a, b) => b.area - a.area);
+    return { regions: fallback.slice(0, 20), hasOffscreenOnly: fallback.length > 0 };
   }
 
   function renderCenterLayoutMap() {
@@ -1597,11 +1796,24 @@
       rootStatusPill.addEventListener("click", () => selectComponentArea("root_page"));
       outlineTitleGroup.appendChild(rootStatusPill);
     }
+    const hasSnapshot = hasMatchingWebsiteSnapshot();
     const outlineNote = document.createElement("span");
-    outlineNote.textContent = "Regions can overlap on long pages";
+    outlineNote.textContent = hasSnapshot ? "Live page snapshot · click any area" : "Regions on current screen · click any area";
     outlineHeading.append(outlineTitleGroup, outlineNote);
     const frame = document.createElement("div");
-    frame.className = "map-schematic-frame";
+    frame.className = `map-schematic-frame${hasSnapshot ? " has-snapshot" : ""}`;
+    if (studioSnapshotState.viewportWidth > 0 && studioSnapshotState.viewportHeight > 0 && studioSnapshotState.tabId === targetTabId) {
+      frame.style.aspectRatio = `${studioSnapshotState.viewportWidth} / ${studioSnapshotState.viewportHeight}`;
+    }
+    if (hasSnapshot) {
+      const snapImg = document.createElement("img");
+      snapImg.className = "map-outline-snapshot-img";
+      snapImg.src = studioSnapshotState.dataUrl;
+      snapImg.alt = "";
+      snapImg.draggable = false;
+      snapImg.setAttribute("aria-hidden", "true");
+      frame.appendChild(snapImg);
+    }
     const wholePage = document.createElement("button");
     wholePage.type = "button";
     wholePage.className = `map-schematic-root${selectedCompId === "root_page" ? " selected" : ""}${rootSummary.hasAny ? " has-custom" : ""}`;
@@ -1625,14 +1837,14 @@
     if (rootArea) bindDropZoneEvents(wholePage, rootArea);
     frame.appendChild(wholePage);
     const rawRegions = detectedComponents
-      .filter((comp) => comp.id !== "root_page" && (comp.locator?.geometry || comp.rect))
+      .filter((comp) => comp.id !== "root_page" && (comp.viewportRect || comp.locator?.geometry || comp.rect))
       .map((comp) => ({ comp, rect: getComponentMapRect(comp) }))
       .filter(({ rect }) => [rect.x, rect.y, rect.w, rect.h].every(Number.isFinite) && rect.w > 0 && rect.h > 0);
-    const { regions: visibleRegions, spanY } = projectOutlineRegions(rawRegions);
+    const { regions: visibleRegions, hasOffscreenOnly } = projectOutlineRegions(rawRegions);
     if (visibleRegions.length === 0) {
       outlineNote.textContent = "Only Entire website mapped — use Pick on website or Rescan";
-    } else if (spanY > 1.05) {
-      outlineNote.textContent = "Scaled to show sections further down this page";
+    } else if (hasOffscreenOnly) {
+      outlineNote.textContent = "Sections below viewport · Rescan or Pick on website";
     }
     for (const { comp, left, top, width, height } of visibleRegions) {
       const summary = getCompOutlineSummary(comp.id);
@@ -4021,6 +4233,7 @@
       if (seq !== retargetSeq) return false;
 
       siteEpoch++;
+      resetStudioSnapshotState();
       if (currentView === "preview") {
         stopPreviewRotation();
         ++framingPreviewRevision;
@@ -4535,16 +4748,39 @@
       previewTargetRegion.addEventListener("pointerdown", (event) => {
         if (event.button !== 0 || !previewTargetRegion.classList.contains("is-draggable")) return;
         event.preventDefault();
-        const hitLayer = event.target?.closest?.(".preview-layer-item[data-group-id]");
-        if (hitLayer?.dataset.groupId && hitLayer.dataset.groupId !== selectedGroupId) {
-          selectedGroupId = hitLayer.dataset.groupId;
+        const hitLayer = event.target?.closest?.(".preview-layer-item[data-comp-id][data-group-id]");
+        if (!hitLayer) return;
+        const hitCompId = hitLayer.dataset.compId;
+        const hitGroupId = hitLayer.dataset.groupId;
+        let switched = false;
+        if (hitCompId && hitCompId !== selectedCompId) {
+          selectedCompId = hitCompId;
+          selectedGroupId = hitGroupId || null;
           previewSelectedMediaId = null;
-          syncPreviewLayerSelector(ChameleonStorageService.getComponentGroups(workingSiteConfig.components?.[selectedCompId] || {}));
+          switched = true;
+        } else if (hitGroupId && hitGroupId !== selectedGroupId) {
+          selectedGroupId = hitGroupId;
+          previewSelectedMediaId = null;
+          switched = true;
+        }
+        if (switched) {
+          const areaComp = detectedComponents.find((item) => item.id === selectedCompId) || detectedComponents[0];
+          const areaNameEl = document.getElementById("mediaFramingAreaName");
+          if (areaNameEl) areaNameEl.textContent = areaComp?.label || "Selected area";
+          syncPreviewLayerSelector(
+            ChameleonStorageService.getComponentGroups(workingSiteConfig.components?.[selectedCompId] || {})
+              .filter((g) => g && g.enabled !== false && (g.activeMediaId || (Array.isArray(g.playlist) && g.playlist.length > 0)))
+          );
           updatePreviewMediaChoices();
+          setMediaFramingControlsEnabled(true);
           updateMediaFramingVisual();
+          renderPreviewRegionGuides();
+          renderLeftAreasPanel();
+          renderCenterLayoutMap();
           renderRightInspectorPanel();
         }
-        const rect = previewTargetRegion.getBoundingClientRect();
+        const areaBoxEl = hitLayer.closest(".preview-area-layer") || previewTargetRegion;
+        const rect = areaBoxEl.getBoundingClientRect();
         if (!rect || rect.width <= 0 || rect.height <= 0) return;
         const comp = detectedComponents.find((item) => item.id === selectedCompId) || detectedComponents[0];
         if (!comp) return;

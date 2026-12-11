@@ -3569,12 +3569,20 @@ async function runUnitTests() {
     return "Verified static sticker defaults, Preview overlay/guides, 3D DOM default filter, and per-region/pixel Text Readability";
   });
 
-  await test("U55", "Page Outline stays available on tall scrolling pages (e.g. ChatGPT threads, Khan Academy) and >24 regions", async () => {
+  await test("U55", "Page Outline uses live viewportRect + website snapshot, and Preview composites all customized areas simultaneously", async () => {
     const studioJs = fs.readFileSync(path.join(__dirname, "..", "studio.js"), "utf8");
+    const studioCss = fs.readFileSync(path.join(__dirname, "..", "studio.css"), "utf8");
+    const selectionJs = fs.readFileSync(path.join(__dirname, "..", "selection-engine.js"), "utf8");
     assert(!studioJs.includes("Page outline is unavailable for this layout"),
       "Removed brittle outlineUnavailable fallback that hid Page Outline on tall/scrolling pages");
     assert(!studioJs.includes("hasOversizedRegions"),
       "Removed nh > 1.35 kill-switch that broke Page Outline when content grew taller than 1.35x viewport");
+    assert(selectionJs.includes("viewportRect") && studioJs.includes("comp?.viewportRect"),
+      "Selection engine and Studio use scroll-independent live viewportRect instead of stale saved locator geometry");
+    assert(studioJs.includes("map-outline-snapshot-img") && studioCss.includes(".map-outline-snapshot-img"),
+      "Visual Editor Page Outline embeds the live static website snapshot behind clickable region overlays");
+    assert(studioJs.includes("preview-area-layer") && studioCss.includes(".preview-area-layer"),
+      "Preview composites all customized areas across the full website stage simultaneously");
 
     const fnMatch = studioJs.match(/function projectOutlineRegions\(rawRegions\)\s*\{[\s\S]*?\n  \}/);
     assert(fnMatch, "projectOutlineRegions helper exists in studio.js");
@@ -3587,27 +3595,34 @@ async function runUnitTests() {
       { comp: { id: "main_1" }, rect: { x: 0.169, y: 0.087, w: 0.831, h: 1.607 } },
       { comp: { id: "dil_1" }, rect: { x: 0.33, y: 0.70, w: 0.50, h: 0.193 } }
     ]);
-    assert.strictEqual(chatGptOut.spanY, 1, "Viewport-anchored tall ChatGPT layout keeps 1:1 vertical proportions");
+    assert.strictEqual(chatGptOut.hasOffscreenOnly, false, "Viewport-anchored tall ChatGPT layout stays 1:1 with screen");
     assert.strictEqual(chatGptOut.regions.length, 4, "All 4 ChatGPT regions remain visible in Page Outline");
     const headerBox = chatGptOut.regions.find((r) => r.comp.id === "header_1");
     assert(headerBox && headerBox.height > 8 && headerBox.height < 9.5, "Top Header stays proportional inside outline");
+    const mainBox = chatGptOut.regions.find((r) => r.comp.id === "main_1");
+    assert(mainBox && mainBox.top > 8 && mainBox.top < 9.5 && mainBox.height > 90, "Main Content fills down to 100% without squishing");
 
-    // Case 2: Long multi-section site like Khan Academy with tall <main>, below-fold sections, offscreen drawer, and >24 components
+    // Case 2: Long multi-section site like Khan Academy with tall <main>, offscreen drawer, and >24 components
     const khanRegions = [
       { comp: { id: "ka_drawer" }, rect: { x: -0.4, y: 0, w: 0.3, h: 1.0 } },
       { comp: { id: "ka_header" }, rect: { x: 0, y: 0, w: 1.0, h: 0.09 } },
-      { comp: { id: "ka_main" }, rect: { x: 0, y: 0.09, w: 1.0, h: 3.8 } },
-      { comp: { id: "ka_sec_below" }, rect: { x: 0.05, y: 1.35, w: 0.9, h: 0.65 } },
-      { comp: { id: "ka_footer" }, rect: { x: 0, y: 2.2, w: 1.0, h: 0.35 } }
+      { comp: { id: "ka_main" }, rect: { x: 0, y: 0.09, w: 1.0, h: 3.8 } }
     ];
     for (let i = 0; i < 24; i++) {
-      khanRegions.push({ comp: { id: `ka_card_${i}` }, rect: { x: 0.05 + (i % 3) * 0.3, y: 0.2 + Math.floor(i / 3) * 0.12, w: 0.25, h: 0.1 } });
+      khanRegions.push({ comp: { id: `ka_card_${i}` }, rect: { x: 0.05 + (i % 3) * 0.3, y: 0.15 + Math.floor(i / 3) * 0.1, w: 0.25, h: 0.08 } });
     }
     const khanOut = projectOutlineRegions(khanRegions);
-    assert(khanOut.spanY > 1.05 && khanOut.regions.length === 20, "Khan Academy long layout scales below-fold sections cleanly and caps schematic boxes safely");
-    assert(!khanOut.regions.some((r) => r.comp.id === "ka_drawer"), "Offscreen horizontal mobile drawer is excluded instead of breaking the outline");
+    assert.strictEqual(khanOut.regions.length, 20, "Visible Khan Academy boxes render at 1:1 viewport proportions and cap cleanly at 20");
+    assert(!khanOut.regions.some((r) => r.comp.id === "ka_drawer"), "Offscreen horizontal mobile drawer is excluded cleanly");
 
-    return "Verified Page Outline stays visible and proportionally mapped on tall pages (ChatGPT, Khan Academy) and >24 regions";
+    // Case 3: Purely below-fold components still trigger offscreen fallback safely
+    const belowFoldOut = projectOutlineRegions([
+      { comp: { id: "footer_far" }, rect: { x: 0, y: 2.2, w: 1.0, h: 0.3 } }
+    ]);
+    assert.strictEqual(belowFoldOut.hasOffscreenOnly, true, "Purely below-fold layout uses clean fallback mapping");
+    assert.strictEqual(belowFoldOut.regions.length, 1, "Below-fold component still renders inside fallback");
+
+    return "Verified live viewportRect, snapshot-backed Page Outline, and multi-area composited Preview";
   });
 
   const failed = results.filter((r) => r.status === "FAIL");
