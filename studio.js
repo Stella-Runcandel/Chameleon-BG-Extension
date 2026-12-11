@@ -1348,6 +1348,57 @@
     return rootNode;
   }
 
+  function projectOutlineRegions(rawRegions) {
+    if (!Array.isArray(rawRegions) || rawRegions.length === 0) {
+      return { regions: [], spanY: 1 };
+    }
+    const horizontallyInView = rawRegions.filter(({ rect }) => (rect.x + rect.w) > 0.01 && rect.x < 0.99);
+    const activeRegions = horizontallyInView.length > 0 ? horizontallyInView : rawRegions;
+    let minX = 0;
+    let spanX = 1;
+    if (horizontallyInView.length === 0) {
+      minX = Math.min(...activeRegions.map(({ rect }) => rect.x));
+      const maxX = Math.max(...activeRegions.map(({ rect }) => rect.x + rect.w));
+      spanX = Math.max(0.25, maxX - minX);
+    }
+
+    const hasViewportRegions = activeRegions.some(({ rect }) => rect.y < 0.96 && (rect.y + rect.h) > 0.04);
+    const originY = hasViewportRegions
+      ? 0
+      : Math.max(0, Math.min(...activeRegions.map(({ rect }) => rect.y)) - 0.04);
+    const hasBelowFoldStarts = activeRegions.some(({ rect }) => rect.y >= 0.96 && rect.y < originY + 3.8);
+
+    let spanY = 1;
+    if (hasBelowFoldStarts || !hasViewportRegions) {
+      const relevant = activeRegions.filter(({ rect }) => (rect.y + rect.h) > originY + 0.02 && rect.y < originY + 3.8);
+      if (relevant.length > 0) {
+        const cappedBottoms = relevant.map(({ rect }) => Math.min(rect.y + Math.min(rect.h, 1.05), originY + 3.4));
+        const startPlusMin = relevant.map(({ rect }) => Math.min(rect.y + 0.28, originY + 3.4));
+        spanY = Math.max(1, Math.min(3.4, Math.max(...cappedBottoms, ...startPlusMin) - originY));
+      }
+    }
+
+    const projected = activeRegions
+      .map(({ comp, rect }) => {
+        const x0 = Math.max(0, Math.min(1, (rect.x - minX) / spanX));
+        const x1 = Math.max(0, Math.min(1, (rect.x + rect.w - minX) / spanX));
+        const y0 = Math.max(0, Math.min(1, (rect.y - originY) / spanY));
+        const y1 = Math.max(0, Math.min(1, (rect.y + rect.h - originY) / spanY));
+        const left = x0 * 100;
+        const top = y0 * 100;
+        const width = (x1 - x0) * 100;
+        const height = (y1 - y0) * 100;
+        return { comp, left, top, width, height, area: width * height };
+      })
+      .filter((item) => item.width >= 1 && item.height >= 1)
+      .sort((a, b) => b.area - a.area);
+
+    const visible = projected.slice(0, 20);
+    const selected = projected.find((item) => item.comp.id === selectedCompId);
+    if (selected && !visible.includes(selected)) visible.push(selected);
+    return { regions: visible, spanY };
+  }
+
   function renderCenterLayoutMap() {
     const stage = document.getElementById("layoutMapCanvas");
     if (!stage) return;
@@ -1573,80 +1624,63 @@
     const rootArea = detectedComponents.find((comp) => comp.id === "root_page");
     if (rootArea) bindDropZoneEvents(wholePage, rootArea);
     frame.appendChild(wholePage);
-    const regions = detectedComponents
+    const rawRegions = detectedComponents
       .filter((comp) => comp.id !== "root_page" && (comp.locator?.geometry || comp.rect))
       .map((comp) => ({ comp, rect: getComponentMapRect(comp) }))
-      .filter(({ rect }) => [rect.x, rect.y, rect.w, rect.h].every(Number.isFinite) && rect.w > 0 && rect.h > 0)
-      .sort((a, b) => (b.rect.w * b.rect.h) - (a.rect.w * a.rect.h));
-    const hasOversizedRegions = regions.some(({ rect }) => rect.w > 1.35 || rect.h > 1.35 || rect.x < -0.25 || rect.y < -0.25);
-    const outlineUnavailable = regions.length === 0 || hasOversizedRegions || regions.length > 24;
-    if (!outlineUnavailable) {
-      const visibleRegions = regions.slice(0, 20);
-      const selectedRegion = regions.find(({ comp }) => comp.id === selectedCompId);
-      if (selectedRegion && !visibleRegions.includes(selectedRegion)) visibleRegions.push(selectedRegion);
-      for (const { comp, rect } of visibleRegions) {
-        const left = Math.max(0, Math.min(100, rect.x * 100));
-        const top = Math.max(0, Math.min(100, rect.y * 100));
-        const width = Math.min(100 - left, rect.w * 100);
-        const height = Math.min(100 - top, rect.h * 100);
-        if (width < 1 || height < 1) continue;
-        const summary = getCompOutlineSummary(comp.id);
-        const displayLabel = getComponentDisplayLabel(comp);
-        const region = document.createElement("button");
-        region.type = "button";
-        region.className = `map-schematic-region${comp.id === selectedCompId ? " selected" : ""}${summary.hasAny ? " has-custom" : ""}${summary.hasBg ? " has-bg" : ""}`;
-        region.style.left = `${left}%`;
-        region.style.top = `${top}%`;
-        region.style.width = `${width}%`;
-        region.style.height = `${height}%`;
-        if (summary.previewMediaId) {
-          const bgPreview = document.createElement("span");
-          bgPreview.className = "map-outline-bg-preview";
-          bgPreview.setAttribute("aria-hidden", "true");
-          populateMiniMediaPreview(bgPreview, summary.previewMediaId, outlineThumbUrls);
-          region.appendChild(bgPreview);
-        }
-        const regionHead = document.createElement("span");
-        regionHead.className = "map-outline-region-head";
-        if (width > 13 && height > 4) {
-          const labelSpan = document.createElement("span");
-          labelSpan.className = "map-outline-region-title";
-          labelSpan.textContent = displayLabel;
-          regionHead.appendChild(labelSpan);
-        }
-        if (summary.badgeText) {
-          const badge = document.createElement("span");
-          const canShowText = width > 15 && height > 5;
-          badge.className = `map-outline-badge${summary.hasBg ? " is-bg" : " is-sticker"}${canShowText ? "" : " is-compact-dot"}`;
-          badge.textContent = canShowText ? summary.badgeText : "";
-          regionHead.appendChild(badge);
-        }
-        region.appendChild(regionHead);
-        region.title = summary.badgeText ? `${displayLabel} · ${summary.badgeText}` : displayLabel;
-        region.setAttribute("aria-label", summary.badgeText ? `Select ${displayLabel} (${summary.badgeText})` : `Select ${displayLabel}`);
-        region.addEventListener("click", () => selectComponentArea(comp.id));
-        bindDropZoneEvents(region, comp);
-        frame.appendChild(region);
-      }
-      outline.append(outlineHeading, frame);
+      .filter(({ rect }) => [rect.x, rect.y, rect.w, rect.h].every(Number.isFinite) && rect.w > 0 && rect.h > 0);
+    const { regions: visibleRegions, spanY } = projectOutlineRegions(rawRegions);
+    if (visibleRegions.length === 0) {
+      outlineNote.textContent = "Only Entire website mapped — use Pick on website or Rescan";
+    } else if (spanY > 1.05) {
+      outlineNote.textContent = "Scaled to show sections further down this page";
     }
+    for (const { comp, left, top, width, height } of visibleRegions) {
+      const summary = getCompOutlineSummary(comp.id);
+      const displayLabel = getComponentDisplayLabel(comp);
+      const region = document.createElement("button");
+      region.type = "button";
+      region.className = `map-schematic-region${comp.id === selectedCompId ? " selected" : ""}${summary.hasAny ? " has-custom" : ""}${summary.hasBg ? " has-bg" : ""}`;
+      region.style.left = `${left}%`;
+      region.style.top = `${top}%`;
+      region.style.width = `${width}%`;
+      region.style.height = `${height}%`;
+      if (summary.previewMediaId) {
+        const bgPreview = document.createElement("span");
+        bgPreview.className = "map-outline-bg-preview";
+        bgPreview.setAttribute("aria-hidden", "true");
+        populateMiniMediaPreview(bgPreview, summary.previewMediaId, outlineThumbUrls);
+        region.appendChild(bgPreview);
+      }
+      const regionHead = document.createElement("span");
+      regionHead.className = "map-outline-region-head";
+      if (width > 12 && height > 3.5) {
+        const labelSpan = document.createElement("span");
+        labelSpan.className = "map-outline-region-title";
+        labelSpan.textContent = displayLabel;
+        regionHead.appendChild(labelSpan);
+      }
+      if (summary.badgeText) {
+        const badge = document.createElement("span");
+        const canShowText = width > 15 && height > 4.5;
+        badge.className = `map-outline-badge${summary.hasBg ? " is-bg" : " is-sticker"}${canShowText ? "" : " is-compact-dot"}`;
+        badge.textContent = canShowText ? summary.badgeText : "";
+        regionHead.appendChild(badge);
+      }
+      region.appendChild(regionHead);
+      region.title = summary.badgeText ? `${displayLabel} · ${summary.badgeText}` : displayLabel;
+      region.setAttribute("aria-label", summary.badgeText ? `Select ${displayLabel} (${summary.badgeText})` : `Select ${displayLabel}`);
+      region.addEventListener("click", () => selectComponentArea(comp.id));
+      bindDropZoneEvents(region, comp);
+      frame.appendChild(region);
+    }
+    outline.append(outlineHeading, frame);
 
     const outlineWrap = document.createElement("div");
     outlineWrap.className = "map-outline-view";
-    if (outlineUnavailable) {
-      const note = document.createElement("p");
-      note.className = "map-outline-inline-note";
-      note.textContent = "Page outline is unavailable for this layout — showing Area List below.";
-      outlineWrap.appendChild(note);
-      outlineWrap.hidden = centerMapViewMode !== "outline";
-      treeRoot.hidden = false;
-      stage.append(outlineWrap, treeRoot);
-    } else {
-      outlineWrap.appendChild(outline);
-      outlineWrap.hidden = centerMapViewMode !== "outline";
-      treeRoot.hidden = centerMapViewMode !== "list";
-      stage.append(outlineWrap, treeRoot);
-    }
+    outlineWrap.appendChild(outline);
+    outlineWrap.hidden = centerMapViewMode !== "outline";
+    treeRoot.hidden = centerMapViewMode !== "list";
+    stage.append(outlineWrap, treeRoot);
     stage.scrollTop = previousScrollTop;
   }
 
