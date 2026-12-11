@@ -4689,3 +4689,113 @@ input[type="range"], input[type="checkbox"] { accent-color: #a77de9; }
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 14px;
 }
+
+/* Preview Website UI Overlay & Live Page Region Guides */
+.preview-overlay-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.preview-overlay-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  margin-top: 0 !important;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.preview-overlay-field .select-field {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.preview-guides-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.preview-snapshot-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+  z-index: 2;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.preview-snapshot-overlay[hidden],
+.preview-region-guides[hidden] {
+  display: none !important;
+}
+
+.preview-region-guides {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  overflow: hidden;
+}
+
+.preview-guide-box {
+  position: absolute;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  border: 1px dashed rgba(226, 232, 240, 0.3);
+  border-radius: 3px;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.preview-guide-box.is-target-area {
+  border-color: rgba(167, 139, 250, 0.72);
+  border-style: solid;
+}
+
+.preview-guide-label {
+  display: inline-block;
+  margin: 2px 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.62);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: rgba(241, 245, 249, 0.84);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.25;
+  max-width: calc(100% - 8px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-studio-theme="light"] .preview-guide-box {
+  border-color: rgba(51, 65, 85, 0.34);
+}
+
+[data-studio-theme="light"] .preview-guide-label {
+  background: rgba(255, 255, 255, 0.84);
+  border-color: rgba(100, 116, 139, 0.35);
+  color: #1e293b;
+}
+
+.text-readability-note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+}

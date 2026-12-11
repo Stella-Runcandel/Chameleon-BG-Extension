@@ -59,6 +59,9 @@
       width: 100% !important; height: 100% !important;
       pointer-events: none !important; margin: 0 !important; padding: 0 !important; border: none !important;
     }
+    html[data-chameleon-capturing="true"] [data-chameleon-owned="true"] {
+      opacity: 0 !important; visibility: hidden !important;
+    }
     [data-chameleon-text-contrast="dynamic-invert"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable]:not([contenteditable="false"])):not([contenteditable]:not([contenteditable="false"]) *),
     [data-chameleon-text-contrast="dynamic-invert"] div:not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(:has([data-chameleon-opaque-surface])):not([contenteditable]:not([contenteditable="false"])):not([contenteditable]:not([contenteditable="false"]) *) {
       color: var(--chameleon-fg-primary, #f8fafc) !important;
@@ -67,6 +70,31 @@
     [data-chameleon-text-contrast="dynamic-invert"] a:not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not([role="button"]):not([role="button"] *) {
       color: var(--chameleon-fg-link, #93c5fd) !important;
       text-shadow: var(--chameleon-fg-shadow, 0 1px 2px rgba(2, 6, 23, 0.9), 0 0 8px rgba(2, 6, 23, 0.55)) !important;
+    }
+    [data-chameleon-text-contrast="dynamic-invert"] [data-chameleon-local-polarity="dark"]:not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *) {
+      color: #0f172a !important;
+      text-shadow: 0 1px 2px rgba(255, 255, 255, 0.92), 0 0 8px rgba(255, 255, 255, 0.65) !important;
+    }
+    [data-chameleon-text-contrast="dynamic-invert"] [data-chameleon-local-polarity="dark"][data-chameleon-local-busy="true"]:not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *) {
+      text-shadow: 0 1px 2px rgba(255, 255, 255, 0.98), 0 0 6px rgba(255, 255, 255, 0.9), 0 0 14px rgba(255, 255, 255, 0.78) !important;
+    }
+    [data-chameleon-text-contrast="dynamic-invert"] a[data-chameleon-local-polarity="dark"]:not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *) {
+      color: #1d4ed8 !important;
+    }
+    [data-chameleon-text-contrast="dynamic-invert"] [data-chameleon-local-polarity="light"]:not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *) {
+      color: #f8fafc !important;
+      text-shadow: 0 1px 3px rgba(2, 6, 23, 0.94), 0 0 9px rgba(2, 6, 23, 0.72) !important;
+    }
+    [data-chameleon-text-contrast="dynamic-invert"] [data-chameleon-local-polarity="light"][data-chameleon-local-busy="true"]:not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *) {
+      text-shadow: 0 1px 3px rgba(2, 6, 23, 0.98), 0 0 8px rgba(2, 6, 23, 0.88), 0 0 16px rgba(2, 6, 23, 0.78) !important;
+    }
+    [data-chameleon-text-contrast="dynamic-invert"] a[data-chameleon-local-polarity="light"]:not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *) {
+      color: #93c5fd !important;
+    }
+    [data-chameleon-text-contrast="pixel-invert"] :is(h1, h2, h3, h4, h5, h6, p, span, a, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable]:not([contenteditable="false"])):not([contenteditable]:not([contenteditable="false"]) *) {
+      color: #ffffff !important;
+      mix-blend-mode: difference !important;
+      text-shadow: none !important;
     }
     [data-chameleon-text-contrast="force-light"] :is(h1, h2, h3, h4, h5, h6, p, span, li, label, dt, dd, blockquote, td, th, strong, em, small, figcaption, summary, button):not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(input):not(textarea):not(select):not(option):not(kbd):not(code):not(pre):not(pre *):not([contenteditable]:not([contenteditable="false"])):not([contenteditable]:not([contenteditable="false"]) *),
     [data-chameleon-text-contrast="force-light"] div:not([data-chameleon-owned="true"]):not([data-chameleon-owned="true"] *):not([data-chameleon-opaque-surface]):not([data-chameleon-opaque-surface] *):not(:has([data-chameleon-opaque-surface])):not([contenteditable]:not([contenteditable="false"])):not([contenteditable]:not([contenteditable="false"]) *) {
@@ -1038,7 +1066,7 @@
         playlist: pl,
         stickyPosition: typeof compCfg.stickyPosition === "boolean"
           ? compCfg.stickyPosition
-          : (role === "background")
+          : true
       }];
     }
 
@@ -1482,9 +1510,13 @@
         opaqueSurfacePointerOverHandler: null,
         opaqueSurfacePointerOutHandler: null,
         adaptiveContrastTimer: null,
+        adaptiveScrollTimer: null,
+        adaptiveViewportHandler: null,
+        localContrastEls: null,
         contrastProbeCanvas: null,
         contrastProbeCtx: null,
         cachedMediaRgb: null,
+        cachedPixelGrid: null,
         lastAdaptivePolarity: null,
         lastAppliedPaletteKey: null,
         baseSurfaceRgb: null,
@@ -1825,6 +1857,7 @@
       layer._parsedVideoTrackDuration = null;
       layer._lastLoopRestartAt = 0;
       layer.cachedMediaRgb = null;
+      layer.cachedPixelGrid = null;
       layer.activeGradientStr = null;
       layer.activeMediaId = resolvedId;
       layer.mediaType = rec.mediaType || (blob && blob.type.startsWith("video/") ? "video" : "image");
@@ -2317,9 +2350,11 @@
         let sumB = 0;
         let count = 0;
         const lums = [];
+        const gridPixels = [];
 
         for (let i = 0; i < data.length; i += 4) {
           const alpha = data[i + 3];
+          gridPixels.push(alpha < 16 ? null : { r: data[i], g: data[i + 1], b: data[i + 2] });
           if (alpha < 16) continue;
           const r = data[i];
           const g = data[i + 1];
@@ -2331,6 +2366,7 @@
           count++;
         }
         if (count === 0) return null;
+        layer.cachedPixelGrid = { width: 16, height: 16, pixels: gridPixels };
 
         const avgLum = lums.reduce((acc, v) => acc + v, 0) / count;
         const meanSq = lums.reduce((acc, v) => acc + Math.pow(v - avgLum, 2), 0) / count;
@@ -2366,6 +2402,114 @@
       } catch (_) {}
     }
 
+    function clearLocalContrastAnnotations(layer) {
+      if (!layer?.localContrastEls) return;
+      for (const el of layer.localContrastEls) {
+        if (el && typeof el.removeAttribute === "function") {
+          el.removeAttribute("data-chameleon-local-polarity");
+          el.removeAttribute("data-chameleon-local-busy");
+        }
+      }
+      layer.localContrastEls.clear();
+    }
+
+    function sampleRegionRgbFromPixelGrid(layer, rect, containerRect) {
+      const grid = layer?.cachedPixelGrid;
+      if (!grid || !Array.isArray(grid.pixels) || !containerRect || containerRect.width <= 0 || containerRect.height <= 0) {
+        return null;
+      }
+      const nx0 = Math.max(0, Math.min(1, (rect.left - containerRect.left) / containerRect.width));
+      const nx1 = Math.max(0, Math.min(1, (rect.right - containerRect.left) / containerRect.width));
+      const ny0 = Math.max(0, Math.min(1, (rect.top - containerRect.top) / containerRect.height));
+      const ny1 = Math.max(0, Math.min(1, (rect.bottom - containerRect.top) / containerRect.height));
+      const gx0 = Math.max(0, Math.min(grid.width - 1, Math.floor(nx0 * grid.width)));
+      const gx1 = Math.max(gx0, Math.min(grid.width - 1, Math.floor(nx1 * grid.width)));
+      const gy0 = Math.max(0, Math.min(grid.height - 1, Math.floor(ny0 * grid.height)));
+      const gy1 = Math.max(gy0, Math.min(grid.height - 1, Math.floor(ny1 * grid.height)));
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let cnt = 0;
+      const lums = [];
+      for (let gy = gy0; gy <= gy1; gy++) {
+        for (let gx = gx0; gx <= gx1; gx++) {
+          const cell = grid.pixels[gy * grid.width + gx];
+          if (!cell) continue;
+          sumR += cell.r;
+          sumG += cell.g;
+          sumB += cell.b;
+          lums.push(computeRelativeLuminance(cell.r, cell.g, cell.b));
+          cnt++;
+        }
+      }
+      if (cnt === 0) return null;
+      const avgLum = lums.reduce((acc, v) => acc + v, 0) / cnt;
+      const meanSq = lums.reduce((acc, v) => acc + Math.pow(v - avgLum, 2), 0) / cnt;
+      return {
+        r: sumR / cnt,
+        g: sumG / cnt,
+        b: sumB / cnt,
+        variance: Math.sqrt(meanSq)
+      };
+    }
+
+    function applyPerElementAdaptiveContrast(layer) {
+      if (!layer || !layer.targetEl || !layer.cachedPixelGrid || typeof layer.targetEl.querySelectorAll !== "function") {
+        clearLocalContrastAnnotations(layer);
+        return;
+      }
+      const ownerWin = layer.ownerWin || win;
+      const vw = Number(ownerWin?.innerWidth) || 1280;
+      const vh = Number(ownerWin?.innerHeight) || 720;
+      const refEl = layer.stageEl && typeof layer.stageEl.getBoundingClientRect === "function"
+        ? layer.stageEl
+        : layer.targetEl;
+      let containerRect = null;
+      try {
+        containerRect = refEl.getBoundingClientRect();
+      } catch (_) {}
+      if (!containerRect || containerRect.width <= 0 || containerRect.height <= 0) {
+        containerRect = { left: 0, top: 0, width: vw, height: vh };
+      }
+
+      if (!layer.localContrastEls) layer.localContrastEls = new Set();
+      const nextAnnotated = new Set();
+      const selector = "h1,h2,h3,h4,h5,h6,p,span,a,li,label,dt,dd,blockquote,td,th,strong,em,small,figcaption,summary,button,[role='button']";
+      const candidates = layer.targetEl.querySelectorAll(selector);
+      const maxCheck = Math.min(candidates.length, 220);
+
+      for (let i = 0; i < maxCheck; i++) {
+        const el = candidates[i];
+        if (!el || el.nodeType !== 1) continue;
+        if (el.closest("[data-chameleon-owned='true']") || el.closest("[data-chameleon-opaque-surface]")) continue;
+        if (el.closest("pre, code, input, textarea, select, [contenteditable]:not([contenteditable='false'])")) continue;
+        let rect = null;
+        try { rect = el.getBoundingClientRect(); } catch (_) { rect = null; }
+        if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+        if (rect.bottom < 0 || rect.top > vh || rect.right < 0 || rect.left > vw) continue;
+        const localSample = sampleRegionRgbFromPixelGrid(layer, rect, containerRect);
+        if (!localSample) continue;
+        const localEffective = compositeLayerEffectiveLuminance(localSample, layer.config, layer.baseSurfaceRgb);
+        const prevLocal = el.getAttribute("data-chameleon-local-polarity");
+        const localPalette = selectAdaptiveForegroundPalette(localEffective.luminance, localEffective.variance, prevLocal);
+        const isBusy = localEffective.variance >= 0.08;
+        if (prevLocal !== localPalette.polarity) {
+          el.setAttribute("data-chameleon-local-polarity", localPalette.polarity);
+        }
+        if (isBusy) el.setAttribute("data-chameleon-local-busy", "true");
+        else el.removeAttribute("data-chameleon-local-busy");
+        nextAnnotated.add(el);
+      }
+
+      for (const prevEl of layer.localContrastEls) {
+        if (!nextAnnotated.has(prevEl) && prevEl && typeof prevEl.removeAttribute === "function") {
+          prevEl.removeAttribute("data-chameleon-local-polarity");
+          prevEl.removeAttribute("data-chameleon-local-busy");
+        }
+      }
+      layer.localContrastEls = nextAnnotated;
+    }
+
     function refreshAdaptiveForegroundContrast(layer) {
       if (!layer || layer.videoState === "disposed" || !layer.targetEl) return;
       if (String(layer.config?.textContrastMode || "none") !== "dynamic-invert") return;
@@ -2383,22 +2527,38 @@
       layer.lastAdaptivePolarity = palette.polarity;
 
       const paletteKey = `${palette.polarity}|${palette.primary}|${palette.secondary}|${palette.link}|${palette.shadow}`;
-      if (layer.lastAppliedPaletteKey === paletteKey && layer.targetEl.getAttribute("data-chameleon-fg-polarity") === palette.polarity) {
-        return;
+      if (layer.lastAppliedPaletteKey !== paletteKey || layer.targetEl.getAttribute("data-chameleon-fg-polarity") !== palette.polarity) {
+        layer.lastAppliedPaletteKey = paletteKey;
+        layer.targetEl.setAttribute("data-chameleon-fg-polarity", palette.polarity);
+        setRecordedInlineStyle(layer.targetEl, "--chameleon-fg-primary", palette.primary, "", layer.compId);
+        setRecordedInlineStyle(layer.targetEl, "--chameleon-fg-secondary", palette.secondary, "", layer.compId);
+        setRecordedInlineStyle(layer.targetEl, "--chameleon-fg-link", palette.link, "", layer.compId);
+        setRecordedInlineStyle(layer.targetEl, "--chameleon-fg-shadow", palette.shadow, "", layer.compId);
       }
-      layer.lastAppliedPaletteKey = paletteKey;
-
-      layer.targetEl.setAttribute("data-chameleon-fg-polarity", palette.polarity);
-      setRecordedInlineStyle(layer.targetEl, "--chameleon-fg-primary", palette.primary, "", layer.compId);
-      setRecordedInlineStyle(layer.targetEl, "--chameleon-fg-secondary", palette.secondary, "", layer.compId);
-      setRecordedInlineStyle(layer.targetEl, "--chameleon-fg-link", palette.link, "", layer.compId);
-      setRecordedInlineStyle(layer.targetEl, "--chameleon-fg-shadow", palette.shadow, "", layer.compId);
+      applyPerElementAdaptiveContrast(layer);
     }
 
     function startAdaptiveContrastStream(layer) {
       if (!layer || layer.videoState === "disposed") return;
+      const ownerWin = layer.ownerWin || win;
+      if (ownerWin && typeof ownerWin.addEventListener === "function" && !layer.adaptiveViewportHandler) {
+        layer.adaptiveViewportHandler = () => {
+          if (layer.adaptiveScrollTimer) return;
+          layer.adaptiveScrollTimer = setTimeout(() => {
+            layer.adaptiveScrollTimer = null;
+            if (layer.videoState !== "disposed" && String(layer.config?.textContrastMode || "none") === "dynamic-invert") {
+              applyPerElementAdaptiveContrast(layer);
+            }
+          }, 140);
+        };
+        ownerWin.addEventListener("scroll", layer.adaptiveViewportHandler, { passive: true });
+        ownerWin.addEventListener("resize", layer.adaptiveViewportHandler, { passive: true });
+      }
       if (layer.mediaType !== "video" || !layer.videoEl) {
-        stopAdaptiveContrastStream(layer);
+        if (layer.adaptiveContrastTimer) {
+          clearInterval(layer.adaptiveContrastTimer);
+          layer.adaptiveContrastTimer = null;
+        }
         refreshAdaptiveForegroundContrast(layer);
         return;
       }
@@ -2428,6 +2588,17 @@
         clearInterval(layer.adaptiveContrastTimer);
         layer.adaptiveContrastTimer = null;
       }
+      if (layer.adaptiveScrollTimer) {
+        clearTimeout(layer.adaptiveScrollTimer);
+        layer.adaptiveScrollTimer = null;
+      }
+      const ownerWin = layer.ownerWin || win;
+      if (layer.adaptiveViewportHandler && ownerWin && typeof ownerWin.removeEventListener === "function") {
+        ownerWin.removeEventListener("scroll", layer.adaptiveViewportHandler);
+        ownerWin.removeEventListener("resize", layer.adaptiveViewportHandler);
+        layer.adaptiveViewportHandler = null;
+      }
+      clearLocalContrastAnnotations(layer);
       layer.lastAdaptivePolarity = null;
       layer.lastAppliedPaletteKey = null;
       if (layer.targetEl) {
@@ -2757,7 +2928,12 @@
           startAdaptiveContrastStream(layer);
         } else {
           stopAdaptiveContrastStream(layer);
-          if (textContrastMode === "auto-shadow") {
+          if (textContrastMode === "pixel-invert") {
+            restoreElementInlineStyleProperty(layer.targetEl, "color", layer.compId);
+            restoreElementInlineStyleProperty(layer.targetEl, "text-shadow", layer.compId);
+            layer.targetEl.setAttribute("data-chameleon-text-contrast", "pixel-invert");
+            attachOpaqueSurfaceProtection(layer);
+          } else if (textContrastMode === "auto-shadow") {
             restoreElementInlineStyleProperty(layer.targetEl, "color", layer.compId);
             layer.targetEl.setAttribute("data-chameleon-text-contrast", "auto-shadow");
             attachOpaqueSurfaceProtection(layer);

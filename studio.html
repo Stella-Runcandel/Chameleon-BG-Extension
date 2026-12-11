@@ -380,7 +380,7 @@
               </div>
 
               <details class="advanced-details placement-details" id="placementDetails">
-                <summary id="placementDetailsSummary">Size &amp; placement</summary>
+                <summary id="placementDetailsSummary">Size &amp; position</summary>
                 <div class="advanced-body">
                   <div class="slider-field" title="100%+ fills the area as a background. Below 100% turns it into a floating sticker you can place anywhere.">
                     <div class="slider-top">
@@ -414,15 +414,15 @@
                     <input type="range" id="sliderInspectorRotation" min="-180" max="180" value="0" />
                   </div>
 
-                  <label class="checkbox-field" title="When unchecked, this layer scrolls naturally with the element's content. Check to pin it in place on screen.">
-                    <input type="checkbox" id="chkMediaStickyPosition" />
-                    <span>Stick in place (don't scroll with content)</span>
+                  <label class="checkbox-field" title="When checked (Static), stays fixed in place on screen while scrolling. Uncheck to let it scroll with page content.">
+                    <input type="checkbox" id="chkMediaStickyPosition" checked />
+                    <span>Static position (stay fixed on screen)</span>
                   </label>
                 </div>
               </details>
 
               <details class="advanced-details readability-details" id="readabilityDetails">
-                <summary>Glass, blur &amp; text readability</summary>
+                <summary>Glass &amp; blur</summary>
                 <div class="advanced-body">
                   <div class="slider-field" title="Adds a frosted glass blur to website panels and cards">
                     <div class="slider-top">
@@ -439,19 +439,26 @@
                     </div>
                     <input type="range" id="sliderBlur" min="0" max="24" value="0" />
                   </div>
+                </div>
+              </details>
 
+              <details class="advanced-details text-readability-details" id="textReadabilityDetails">
+                <summary>Text readability</summary>
+                <div class="advanced-body">
                   <div class="control-field">
-                    <label for="selectTextContrastMode" title="Makes website text pop cleanly over busy wallpapers">
-                      Text Readability Boost
+                    <label for="selectTextContrastMode" title="Makes website text pop cleanly over busy or unpredictable wallpapers">
+                      Adaptive Text Contrast
                     </label>
                     <select id="selectTextContrastMode" class="select-field">
                       <option value="none">Off (Normal website text)</option>
+                      <option value="dynamic-invert">Smart Reactive (Per-region light/dark)</option>
+                      <option value="pixel-invert">Reactive Pixel Invert (Windows-cursor style)</option>
                       <option value="auto-shadow">Soft dark shadow (best for light text)</option>
                       <option value="light-halo">Soft light glow (best for dark text)</option>
                       <option value="force-light">Bright white text + shadow</option>
-                      <option value="dynamic-invert">Experimental: Dynamic Invert (reacts to wallpaper)</option>
                     </select>
                   </div>
+                  <p class="video-audio-note text-readability-note">Smart Reactive automatically picks dark or white text for each section based on the pixels behind it. Pixel Invert flips text pixel-by-pixel like an inverted cursor.</p>
                 </div>
               </details>
 
@@ -541,10 +548,27 @@
           <div id="previewTargetRegion" class="preview-target-region">
             <div id="mediaFramingVisual" class="media-framing-visual" hidden></div>
           </div>
+          <img id="previewOverlayImage" class="preview-snapshot-overlay" alt="" hidden />
+          <div id="previewRegionGuides" class="preview-region-guides" aria-hidden="true"></div>
         </div>
         <div class="media-framing-controls">
           <h3>Frame this background</h3>
           <p class="preview-controls-intro">Click any layer on the canvas to select it, then drag or use sliders. 100% fills the area.</p>
+          <div class="preview-overlay-row">
+            <label class="preview-overlay-field" for="previewOverlayModeSelect" title="See website text &amp; controls over your wallpaper and stickers">
+              <span>Page UI</span>
+              <select id="previewOverlayModeSelect" class="select-field select-sm" aria-label="Website UI overlay mode">
+                <option value="auto">Auto overlay</option>
+                <option value="ghost">Ghost (45%)</option>
+                <option value="behind">Behind media</option>
+                <option value="off">Hidden</option>
+              </select>
+            </label>
+            <label class="checkbox-field preview-guides-toggle" title="Show dashed outlines where website headers, chat messages, and inputs sit">
+              <input type="checkbox" id="chkPreviewShowGuides" checked />
+              <span>Guides</span>
+            </label>
+          </div>
           <label for="sliderMediaZoom">Size <output id="valMediaZoom">100%</output></label>
           <input type="range" id="sliderMediaZoom" min="0" max="300" value="100" />
           <label for="sliderMediaPositionX">Horizontal position <output id="valMediaPositionX">50%</output></label>
@@ -555,9 +579,9 @@
           <input type="range" id="sliderMediaRotation" min="-180" max="180" value="0" />
           <label for="sliderPreviewOpacity">Opacity <output id="valPreviewOpacity">100%</output></label>
           <input type="range" id="sliderPreviewOpacity" min="5" max="100" value="100" />
-          <label class="checkbox-field">
-            <input type="checkbox" id="chkPreviewStickyPosition" />
-            <span>Stick in place (don't scroll)</span>
+          <label class="checkbox-field" title="When checked (Static), stays fixed in place on screen while scrolling. Uncheck to let it scroll with page content.">
+            <input type="checkbox" id="chkPreviewStickyPosition" checked />
+            <span>Static (stay fixed on screen)</span>
           </label>
           <div class="preview-controls-actions">
             <button type="button" class="btn btn-xs" id="btnResetPreviewFraming" title="Reset this layer's size, position, and rotation back to default">Reset framing</button>
@@ -613,7 +637,7 @@
         </div>
 
         <label class="checkbox-field dom3d-suitable-toggle">
-          <input type="checkbox" id="chkDom3dSuitableOnly" />
+          <input type="checkbox" id="chkDom3dSuitableOnly" checked />
           <span>Customizable only</span>
         </label>
       </div>

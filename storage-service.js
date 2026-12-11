@@ -148,7 +148,8 @@
     "auto-shadow",
     "light-halo",
     "force-light",
-    "dynamic-invert"
+    "dynamic-invert",
+    "pixel-invert"
   ]);
   const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -3524,7 +3525,7 @@
     const defaultOpacity = layerRole === "sticker" ? 100 : 85;
     const stickyDefault = typeof fallback.stickyPosition === "boolean"
       ? fallback.stickyPosition
-      : (layerRole === "background");
+      : true;
     return {
       id: rawId,
       name: typeof group.name === "string" && group.name.trim()
@@ -3573,7 +3574,7 @@
     if (!hasMedia) return [];
     const legacySticky = typeof component.stickyPosition === "boolean"
       ? component.stickyPosition
-      : (Number(component.mediaZoom ?? 100) >= 100);
+      : true;
     return [normalizeMediaGroup({
       id: "grp_primary",
       name: "Layer 1",

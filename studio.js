@@ -527,7 +527,7 @@
     const cfg = getActiveGroupFromConfig(compCfg, false) || compCfg;
     const framing = ChameleonStorageService.normalizeMediaFraming(cfg);
     const rot = Math.max(-180, Math.min(180, Number(cfg.rotationDeg || 0)));
-    const sticky = Boolean(cfg.stickyPosition);
+    const sticky = cfg.stickyPosition !== false;
     for (const [id, value] of [["Zoom", framing.zoom], ["PositionX", framing.x], ["PositionY", framing.y]]) {
       const sl = document.getElementById(`sliderMedia${id}`);
       const val = document.getElementById(`valMedia${id}`);
@@ -611,16 +611,123 @@
     previewRotationTimer = null;
   }
 
+  let latestSnapshotLum = null;
+
+  function renderPreviewRegionGuides() {
+    const guidesEl = document.getElementById("previewRegionGuides");
+    const chk = document.getElementById("chkPreviewShowGuides");
+    if (!guidesEl) return;
+    guidesEl.replaceChildren();
+    const showGuides = !chk || chk.checked;
+    guidesEl.hidden = !showGuides;
+    if (!showGuides) return;
+
+    const regions = detectedComponents
+      .filter((comp) => comp.id !== "root_page" && (comp.locator?.geometry || comp.rect))
+      .map((comp) => ({ comp, rect: getComponentMapRect(comp) }))
+      .filter(({ rect }) => [rect.x, rect.y, rect.w, rect.h].every(Number.isFinite) && rect.w > 0.01 && rect.h > 0.01)
+      .slice(0, 12);
+
+    for (const { comp, rect } of regions) {
+      const box = document.createElement("div");
+      const isSelectedArea = comp.id === selectedCompId;
+      box.className = `preview-guide-box${isSelectedArea ? " is-target-area" : ""}`;
+      box.style.left = `${Math.max(0, Math.min(100, rect.x * 100))}%`;
+      box.style.top = `${Math.max(0, Math.min(100, rect.y * 100))}%`;
+      box.style.width = `${Math.max(1, Math.min(100, rect.w * 100))}%`;
+      box.style.height = `${Math.max(1, Math.min(100, rect.h * 100))}%`;
+      if (rect.w >= 0.12 && rect.h >= 0.04) {
+        const tag = document.createElement("span");
+        tag.className = "preview-guide-label";
+        tag.textContent = getComponentDisplayLabel(comp);
+        box.appendChild(tag);
+      }
+      guidesEl.appendChild(box);
+    }
+  }
+
+  function probeSnapshotBrightness(dataUrl) {
+    return new Promise((resolve) => {
+      try {
+        const probe = new Image();
+        probe.onload = () => {
+          try {
+            const c = document.createElement("canvas");
+            c.width = 16; c.height = 16;
+            const ctx = c.getContext("2d", { willReadFrequently: true });
+            ctx.drawImage(probe, 0, 0, 16, 16);
+            const px = ctx.getImageData(0, 0, 16, 16).data;
+            let lumSum = 0;
+            const count = px.length / 4;
+            for (let i = 0; i < px.length; i += 4) {
+              lumSum += (0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) / 255;
+            }
+            resolve(count > 0 ? lumSum / count : 0.7);
+          } catch (_) {
+            resolve(0.7);
+          }
+        };
+        probe.onerror = () => resolve(0.7);
+        probe.src = dataUrl;
+      } catch (_) {
+        resolve(0.7);
+      }
+    });
+  }
+
+  function applyPreviewOverlayAppearance() {
+    const baseImg = document.getElementById("previewSnapshotImage");
+    const overlayImg = document.getElementById("previewOverlayImage");
+    const modeSel = document.getElementById("previewOverlayModeSelect");
+    const hasSrc = Boolean(baseImg && baseImg.getAttribute("src"));
+    const mode = modeSel?.value || "auto";
+    if (!hasSrc || mode === "off") {
+      if (baseImg) baseImg.hidden = true;
+      if (overlayImg) overlayImg.hidden = true;
+      return;
+    }
+    if (mode === "behind") {
+      baseImg.hidden = false;
+      baseImg.style.opacity = "1";
+      if (overlayImg) overlayImg.hidden = true;
+      return;
+    }
+    const overlaySrc = overlayImg?.getAttribute("src") || "";
+    const isTransparentOverlayPng = overlaySrc.startsWith("data:image/png");
+    baseImg.hidden = false;
+    baseImg.style.opacity = "0.22";
+    if (!overlayImg) return;
+    overlayImg.hidden = false;
+    if (mode === "ghost") {
+      overlayImg.style.mixBlendMode = "normal";
+      overlayImg.style.opacity = isTransparentOverlayPng ? "0.75" : "0.45";
+    } else if (isTransparentOverlayPng) {
+      overlayImg.style.mixBlendMode = "normal";
+      overlayImg.style.opacity = "0.94";
+    } else {
+      const isLightPage = (latestSnapshotLum ?? 0.7) >= 0.5;
+      overlayImg.style.mixBlendMode = isLightPage ? "multiply" : "screen";
+      overlayImg.style.opacity = "0.9";
+    }
+  }
+
   function clearPreviewSnapshot() {
     ++previewCaptureRevision;
+    latestSnapshotLum = null;
     const image = document.getElementById("previewSnapshotImage");
     image.removeAttribute("src");
     image.hidden = true;
+    const overlay = document.getElementById("previewOverlayImage");
+    if (overlay) {
+      overlay.removeAttribute("src");
+      overlay.hidden = true;
+    }
     const stage = document.getElementById("mediaFramingStage");
     stage.style.aspectRatio = "";
     const region = document.getElementById("previewTargetRegion");
     for (const side of ["left", "top", "width", "height"]) region.style[side] = "";
     region.hidden = false;
+    renderPreviewRegionGuides();
     document.getElementById("previewSnapshotStatus").textContent = "The local website snapshot is a framing guide. Framing changes also update the real tab.";
   }
 
@@ -697,6 +804,7 @@
     visual.hidden = true;
     setMediaFramingControlsEnabled(false);
     releaseFramingPreviewUrl();
+    renderPreviewRegionGuides();
     updateMediaFramingVisual();
     if (!groups.length || !previewSelectedMediaId) {
       notice.textContent = "Choose a background or sticker for this area to see it here.";
@@ -825,7 +933,15 @@
       }
 
       let dataUrl = null;
+      let overlayDataUrl = null;
       let usedCached = false;
+      const maskTargetTabForCapture = async (masked) => {
+        try {
+          await sendTabMessage(targetTabId, { type: "CHAMELEON_SET_CAPTURE_MASK", masked });
+          if (masked) await new Promise((r) => setTimeout(r, 90));
+        } catch (_) {}
+      };
+      let captureSource = "none";
       // 1. Prefer the snapshot silently captured when opening Studio or picking an area (zero tab flash!).
       if (!forceRefresh) {
         const cached = await sendRuntimeMessage({
@@ -836,35 +952,64 @@
         if (cached && cached.found && typeof cached.dataUrl === "string" && cached.dataUrl.startsWith("data:image/")) {
           dataUrl = cached.dataUrl;
           usedCached = true;
+          captureSource = "cached";
         }
       }
-      // 2. Try Firefox native background captureTab if available.
+      // 2. Try Firefox native background captureTab cleanly (masks ChameleonBG briefly so UI shows clearly).
       if (!dataUrl) {
         const firefoxTabsApi = typeof browser !== "undefined" ? browser.tabs : null;
         if (firefoxTabsApi && typeof firefoxTabsApi.captureTab === "function") {
           try {
-            dataUrl = await firefoxTabsApi.captureTab(targetTabId, { format: "jpeg", quality: 82 });
+            await maskTargetTabForCapture(true);
+            dataUrl = await firefoxTabsApi.captureTab(targetTabId, { format: "jpeg", quality: 84 });
+            if (dataUrl) captureSource = "captureTab";
           } catch (_) {
             dataUrl = null;
+          } finally {
+            await maskTargetTabForCapture(false);
           }
         }
       }
-      // 3. Fallback to captureVisibleTab (and cache it so future visits never flash).
-      if (!dataUrl) {
-        const active = await callTabApi("query", { active: true, windowId });
-        originalTabId = active?.[0]?.id ?? null;
-        if (originalTabId !== targetTabId) await callTabApi("update", targetTabId, { active: true });
-        const check = await callTabApi("query", { active: true, windowId });
-        if (check?.[0]?.id !== targetTabId) throw new Error("Could not activate the selected website tab.");
-        dataUrl = await callTabApi("captureVisibleTab", windowId, { format: "jpeg", quality: 80 });
-        const capturedTab = await callTabApi("query", { active: true, windowId });
-        const capturedTarget = capturedTab?.[0]?.id === targetTabId ? await callTabApi("get", targetTabId) : null;
-        if (!capturedTarget || normalizeOrigin(capturedTarget.url || "") !== normalizeOrigin(targetSiteKey)) {
-          throw new Error("The active tab changed during capture. Try refreshing again.");
+      // 3. Fallback to captureVisibleTab ONLY on explicit user refresh (preserves zero-flash automatic preview).
+      if (!dataUrl && forceRefresh) {
+        try {
+          const active = await callTabApi("query", { active: true, windowId });
+          originalTabId = active?.[0]?.id ?? null;
+          if (originalTabId !== targetTabId) {
+            await callTabApi("update", targetTabId, { active: true });
+            await new Promise((r) => setTimeout(r, 120));
+          }
+          const check = await callTabApi("query", { active: true, windowId });
+          if (check?.[0]?.id === targetTabId) {
+            try {
+              await maskTargetTabForCapture(true);
+              dataUrl = await callTabApi("captureVisibleTab", windowId, { format: "jpeg", quality: 84 });
+              if (dataUrl) captureSource = "captureVisibleTab";
+            } finally {
+              await maskTargetTabForCapture(false);
+            }
+          }
+        } catch (_) {
+          dataUrl = null;
         }
       }
+      // 4. Zero-flash live DOM Paint Snapshot inside content script when Firefox MV3 withholds captureVisibleTab/activeTab.
+      if (!dataUrl) {
+        try {
+          const domPaint = await sendTabMessage(targetTabId, { type: "CHAMELEON_CAPTURE_DOM_PAINT_SNAPSHOT" });
+          if (domPaint && domPaint.ok && typeof domPaint.dataUrl === "string" && domPaint.dataUrl.startsWith("data:image/")) {
+            dataUrl = domPaint.dataUrl;
+            if (typeof domPaint.overlayDataUrl === "string" && domPaint.overlayDataUrl.startsWith("data:image/png")) {
+              overlayDataUrl = domPaint.overlayDataUrl;
+            }
+            captureSource = "domPaint";
+          }
+        } catch (_) {}
+      }
       if (revision !== previewCaptureRevision || currentView !== "preview") return;
-      if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/")) throw new Error("The website image was unavailable.");
+      if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/")) {
+        throw new Error(forceRefresh ? "The website image was unavailable." : "activeTab permission needed for initial snapshot");
+      }
       if (!usedCached) {
         sendRuntimeMessage({
           type: "CHAMELEON_SET_CACHED_PREVIEW_SNAPSHOT",
@@ -874,8 +1019,16 @@
         }).catch(() => {});
       }
       const image = document.getElementById("previewSnapshotImage");
+      const overlay = document.getElementById("previewOverlayImage");
+      image.dataset.captureSource = captureSource;
       image.src = dataUrl;
-      image.hidden = false;
+      if (overlay) {
+        overlay.src = overlayDataUrl || dataUrl;
+        overlay.draggable = false;
+      }
+      latestSnapshotLum = await probeSnapshotBrightness(dataUrl);
+      applyPreviewOverlayAppearance();
+      renderPreviewRegionGuides();
       if (rect) {
         status.textContent = "Snapshot ready · live synced";
         status.title = "Website preview ready. Framing changes update the live tab automatically.";
@@ -1514,7 +1667,7 @@
     renderCenterLayoutMap();
   }
 
-  function createGroupConfigFromSource(src = {}, index = 0, defaultSticky = false) {
+  function createGroupConfigFromSource(src = {}, index = 0, defaultSticky = true) {
     const playlist = Array.isArray(src.playlist)
       ? [...src.playlist.filter(Boolean)]
       : (src.activeMediaId ? [src.activeMediaId] : []);
@@ -1593,7 +1746,7 @@
         const role = (cfg.layerRole === "sticker" || zoom < 100) ? "sticker" : "background";
         const legacySticky = typeof cfg.stickyPosition === "boolean"
           ? cfg.stickyPosition
-          : (role === "background");
+          : true;
         cfg.groups = [createGroupConfigFromSource({
           ...cfg,
           id: "grp_primary",
@@ -1706,6 +1859,7 @@
     const dimmerField = document.getElementById("dimmerField");
     const fitField = document.getElementById("fitModeField");
     const readability = document.getElementById("readabilityDetails");
+    const textReadability = document.getElementById("textReadabilityDetails");
     const tintField = document.getElementById("tintColorField");
     const convertBtn = document.getElementById("btnConvertLayerRole");
     const opacityLabel = document.getElementById("labelSliderOpacity");
@@ -1717,6 +1871,7 @@
     if (dimmerField) dimmerField.hidden = isSticker;
     if (fitField) fitField.hidden = isSticker;
     if (readability) readability.hidden = isSticker;
+    if (textReadability) textReadability.hidden = isSticker;
     if (tintField) tintField.hidden = isSticker;
     if (convertBtn) {
       convertBtn.hidden = !hasAnyLayers;
@@ -1730,7 +1885,7 @@
     }
     if (opacityLabel) opacityLabel.textContent = isSticker ? "Sticker Opacity" : "Wallpaper Visibility";
     if (visualHeading) visualHeading.textContent = isSticker ? "Sticker Look & Placement" : "Background Look";
-    if (placementSummary) placementSummary.textContent = isSticker ? "Size & placement" : "Size, crop & scroll";
+    if (placementSummary) placementSummary.textContent = isSticker ? "Size & placement" : "Size & position";
     if (placementDetails && selectionChanged) {
       placementDetails.open = isSticker;
     }
@@ -2376,7 +2531,7 @@
     const inspRotVal = document.getElementById("valInspectorRotation");
     if (inspRotVal) inspRotVal.textContent = `${rotVal}°`;
     const chkSticky = document.getElementById("chkMediaStickyPosition");
-    if (chkSticky) chkSticky.checked = Boolean(cfg.stickyPosition);
+    if (chkSticky) chkSticky.checked = cfg.stickyPosition !== false;
 
     const currentFit = cfg.fitMode || "cover";
     document.querySelectorAll(".seg-btn").forEach((btn) => {
@@ -3017,9 +3172,9 @@
         mediaPositionY: 50,
         rotationDeg: 0,
         opacity: 100,
-        stickyPosition: false,
+        stickyPosition: true,
         videoMuted: true
-      }, groups.length, false);
+      }, groups.length, true);
       groups.push(newGrp);
       selectedGroupId = newGrp.id;
       syncPrimaryGroupToComponentTopLevel(cfg);
@@ -4271,6 +4426,8 @@
       renderMediaFramingPreview();
     });
     document.getElementById("previewModeSelect")?.addEventListener("change", renderMediaFramingPreview);
+    document.getElementById("previewOverlayModeSelect")?.addEventListener("change", applyPreviewOverlayAppearance);
+    document.getElementById("chkPreviewShowGuides")?.addEventListener("change", renderPreviewRegionGuides);
     for (const [id, property] of [
       ["sliderMediaZoom", "mediaZoom"],
       ["sliderMediaPositionX", "mediaPositionX"],
@@ -4311,7 +4468,7 @@
       activeGrp.mediaPositionX = 50;
       activeGrp.mediaPositionY = 50;
       activeGrp.rotationDeg = 0;
-      activeGrp.stickyPosition = false;
+      activeGrp.stickyPosition = true;
       syncPrimaryGroupToComponentTopLevel(cfg);
       updateMediaFramingVisual();
       renderMediaFramingPreview();

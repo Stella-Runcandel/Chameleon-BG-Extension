@@ -820,6 +820,227 @@
     return { viewport, rect: { left, top, width: box.width, height: box.height } };
   }
 
+  function parseAlphaColor(str) {
+    if (!str || typeof str !== "string" || str === "transparent") return 0;
+    const m = str.match(/rgba?\([^,]+,[^,]+,[^,]+(?:,\s*([0-9.]+))?\)/i);
+    if (!m) return 1;
+    return m[1] === undefined ? 1 : Math.max(0, Math.min(1, parseFloat(m[1])));
+  }
+
+  function parseRgbaTuple(str) {
+    if (!str || typeof str !== "string" || str === "transparent") return null;
+    const m = str.match(/rgba?\(\s*([0-9.]+)[,\s]+([0-9.]+)[,\s]+([0-9.]+)(?:[\s,/]+([0-9.]+))?\s*\)/i);
+    if (!m) return null;
+    return {
+      r: Number(m[1]) || 0,
+      g: Number(m[2]) || 0,
+      b: Number(m[3]) || 0,
+      a: m[4] === undefined ? 1 : Math.max(0, Math.min(1, parseFloat(m[4])))
+    };
+  }
+
+  function captureDomPaintSnapshot() {
+    const vw = Math.max(320, Math.min(2560, Math.round(window.innerWidth || 1280)));
+    const vh = Math.max(240, Math.min(1600, Math.round(window.innerHeight || 720)));
+    const scale = Math.min(0.85, 1100 / vw);
+    const outW = Math.max(240, Math.round(vw * scale));
+    const outH = Math.max(180, Math.round(vh * scale));
+    const uiCanvas = document.createElement("canvas");
+    uiCanvas.width = outW;
+    uiCanvas.height = outH;
+    const ctx = uiCanvas.getContext("2d");
+    if (!ctx) return { ok: false };
+
+    ctx.scale(scale, scale);
+
+    // Determine clean page polarity without falling for "light dark" string false positives
+    const docStyle = window.getComputedStyle(document.documentElement);
+    const bodyStyle = document.body ? window.getComputedStyle(document.body) : null;
+    const htmlBgParsed = parseRgbaTuple(docStyle?.backgroundColor);
+    const bodyBgParsed = parseRgbaTuple(bodyStyle?.backgroundColor);
+    const bodyFgParsed = parseRgbaTuple(bodyStyle?.color);
+    const fgLum = bodyFgParsed ? (0.2126 * bodyFgParsed.r + 0.7152 * bodyFgParsed.g + 0.0722 * bodyFgParsed.b) / 255 : 0.1;
+    const explicitDarkClass = document.documentElement.classList?.contains("dark") || document.documentElement.getAttribute("data-theme") === "dark";
+    const explicitLightClass = document.documentElement.classList?.contains("light") || document.documentElement.getAttribute("data-theme") === "light";
+    const isDarkPage = !explicitLightClass && (
+      (bodyBgParsed && bodyBgParsed.a > 0.2 && ((bodyBgParsed.r + bodyBgParsed.g + bodyBgParsed.b) / 765) < 0.4) ||
+      (htmlBgParsed && htmlBgParsed.a > 0.2 && ((htmlBgParsed.r + htmlBgParsed.g + htmlBgParsed.b) / 765) < 0.4) ||
+      explicitDarkClass ||
+      fgLum > 0.65
+    );
+    const baseBg = (bodyBgParsed && bodyBgParsed.a > 0.2)
+      ? bodyStyle.backgroundColor
+      : ((htmlBgParsed && htmlBgParsed.a > 0.2) ? docStyle.backgroundColor : (isDarkPage ? "#141820" : "#ffffff"));
+
+    const drawRoundBox = (x, y, w, h, radius) => {
+      const r = Math.max(0, Math.min(radius, Math.min(w, h) / 2));
+      ctx.beginPath();
+      if (typeof ctx.roundRect === "function") {
+        ctx.roundRect(x, y, w, h, r);
+      } else {
+        ctx.rect(x, y, w, h);
+      }
+    };
+
+    const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "HEAD"]);
+    const stack = document.body ? [document.body] : [];
+    let visited = 0;
+    const MAX_NODES = 2200;
+
+    while (stack.length > 0 && visited < MAX_NODES) {
+      const el = stack.pop();
+      if (!el || el.nodeType !== 1) continue;
+      const tagUpper = (el.tagName || "").toUpperCase();
+      if (el.hasAttribute("data-chameleon-owned") || SKIP_TAGS.has(tagUpper)) continue;
+      visited++;
+
+      let cs;
+      try { cs = window.getComputedStyle(el); } catch (_) { continue; }
+      if (!cs || cs.display === "none" || parseFloat(cs.opacity) <= 0.04) continue;
+
+      if (tagUpper === "SVG") {
+        const r = el.getBoundingClientRect();
+        if (r && r.width >= 10 && r.width <= 42 && r.height >= 10 && r.height <= 42 && r.bottom >= 0 && r.top <= vh && cs.visibility !== "hidden") {
+          ctx.save();
+          ctx.globalAlpha = 0.65;
+          ctx.strokeStyle = cs.color || (isDarkPage ? "#e2e8f0" : "#334155");
+          ctx.lineWidth = 1.4;
+          drawRoundBox(r.left + 1, r.top + 1, r.width - 2, r.height - 2, Math.min(r.width, r.height) * 0.28);
+          ctx.stroke();
+          ctx.restore();
+        }
+        continue;
+      }
+
+      const r = el.getBoundingClientRect();
+      const isSrOnlyClipped = cs.clip === "rect(0px, 0px, 0px, 0px)" || cs.clipPath === "inset(50%)" ||
+        ((cs.overflow === "hidden" || cs.overflowX === "hidden") && r && (r.width <= 2 || r.height <= 2));
+      if (isSrOnlyClipped) continue;
+      const canPaintBox = cs.display !== "contents" && cs.visibility !== "hidden" && r && r.width > 0.5 && r.height > 0.5 && r.bottom >= 0 && r.top <= vh && r.right >= 0 && r.left <= vw;
+
+      if (canPaintBox) {
+        const isRootContainer = el === document.body || el === document.documentElement;
+        const areaRatio = (r.width * r.height) / (vw * vh);
+        if (!isRootContainer) {
+          const bgAlpha = parseAlphaColor(cs.backgroundColor);
+          const bw = parseFloat(cs.borderTopWidth) || parseFloat(cs.borderLeftWidth) || parseFloat(cs.borderBottomWidth) || 0;
+          const borderAlpha = bw >= 0.5 ? parseAlphaColor(cs.borderTopColor || cs.borderLeftColor || cs.borderBottomColor) : 0;
+          const radius = parseFloat(cs.borderTopLeftRadius) || 0;
+
+          // Draw crisp buttons/pills cleanly while keeping large structural panels translucent so wallpaper shines through
+          if (bgAlpha > 0.05 && areaRatio < 0.55) {
+            const panelCap = areaRatio > 0.12 ? 0.32 : 0.85;
+            ctx.save();
+            ctx.globalAlpha = Math.min(panelCap, Math.max(0.14, bgAlpha * (parseFloat(cs.opacity) || 1)));
+            ctx.fillStyle = cs.backgroundColor;
+            drawRoundBox(r.left, r.top, r.width, r.height, radius);
+            ctx.fill();
+            ctx.restore();
+          }
+          if (borderAlpha > 0.06 && bw >= 0.5 && areaRatio < 0.92) {
+            ctx.save();
+            ctx.strokeStyle = cs.borderTopColor || cs.borderLeftColor || cs.borderBottomColor;
+            ctx.lineWidth = Math.min(2, bw);
+            drawRoundBox(r.left, r.top, r.width, r.height, radius);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        // Draw input values or placeholders only on leaf inputs / genuinely empty placeholder elements
+        let placeholderText = "";
+        const hasVisibleTextContent = Boolean((el.textContent || "").trim());
+        if ((tagUpper === "INPUT" || tagUpper === "TEXTAREA") && (el.value || el.placeholder)) {
+          placeholderText = String(el.value || el.placeholder).slice(0, 120);
+        } else if (!hasVisibleTextContent && el.getAttribute("data-placeholder")) {
+          placeholderText = String(el.getAttribute("data-placeholder")).slice(0, 120);
+        } else if (!hasVisibleTextContent && el.children.length === 0) {
+          try {
+            const beforeCss = window.getComputedStyle(el, "::before")?.content;
+            if (beforeCss && beforeCss !== "none" && beforeCss !== "normal" && /^["'].+["']$/.test(beforeCss)) {
+              const stripped = beforeCss.slice(1, -1).trim();
+              if (stripped && stripped.length >= 2 && stripped.length <= 80 && !/^\\/.test(stripped)) {
+                placeholderText = stripped;
+              }
+            }
+          } catch (_) {}
+        }
+        if (placeholderText) {
+          const fontSize = Math.max(10, Math.min(24, parseFloat(cs.fontSize) || 13));
+          ctx.save();
+          ctx.font = `${cs.fontWeight || "400"} ${fontSize}px ${cs.fontFamily || "sans-serif"}`;
+          ctx.fillStyle = el.value ? (cs.color || (isDarkPage ? "#f8fafc" : "#0f172a")) : (isDarkPage ? "rgba(226,232,240,0.75)" : "rgba(71,85,105,0.85)");
+          ctx.textBaseline = "middle";
+          ctx.fillText(placeholderText, r.left + (parseFloat(cs.paddingLeft) || 10), r.top + r.height / 2, Math.max(20, r.width - 16));
+          ctx.restore();
+        }
+
+        // Draw direct child Text nodes at their live rendered line positions
+        for (let i = 0; i < el.childNodes.length; i++) {
+          const child = el.childNodes[i];
+          if (!child || child.nodeType !== 3) continue;
+          const rawText = (child.nodeValue || "").replace(/\s+/g, " ").trim();
+          if (!rawText) continue;
+          let lineRects;
+          try {
+            const range = document.createRange();
+            range.selectNodeContents(child);
+            lineRects = Array.from(range.getClientRects()).filter((lr) => lr.width > 1 && lr.height > 1 && lr.bottom >= 0 && lr.top <= vh);
+          } catch (_) { lineRects = []; }
+          if (!lineRects.length) continue;
+
+          const fontSize = Math.max(9, Math.min(36, parseFloat(cs.fontSize) || 13));
+          const textAlpha = parseAlphaColor(cs.color);
+          ctx.save();
+          ctx.font = `${cs.fontWeight || "500"} ${fontSize}px ${cs.fontFamily || "sans-serif"}`;
+          ctx.fillStyle = textAlpha > 0.05 ? cs.color : (isDarkPage ? "#f8fafc" : "#0f172a");
+          ctx.textBaseline = "middle";
+
+          if (lineRects.length === 1) {
+            const lr = lineRects[0];
+            ctx.fillText(rawText.slice(0, 140), lr.left, lr.top + lr.height / 2, Math.max(12, lr.width + 6));
+          } else {
+            const words = rawText.split(" ");
+            let wordIdx = 0;
+            for (let li = 0; li < lineRects.length && wordIdx < words.length; li++) {
+              const lr = lineRects[li];
+              let line = "";
+              while (wordIdx < words.length) {
+                const candidate = line ? `${line} ${words[wordIdx]}` : words[wordIdx];
+                if (line && ctx.measureText(candidate).width > lr.width + 8) break;
+                line = candidate;
+                wordIdx++;
+              }
+              if (line) {
+                ctx.fillText(line, lr.left, lr.top + lr.height / 2, Math.max(12, lr.width + 8));
+              }
+            }
+          }
+          ctx.restore();
+        }
+      }
+
+      for (let c = el.children.length - 1; c >= 0; c--) {
+        stack.push(el.children[c]);
+      }
+    }
+
+    try {
+      const overlayDataUrl = uiCanvas.toDataURL("image/png");
+      const fullCanvas = document.createElement("canvas");
+      fullCanvas.width = outW;
+      fullCanvas.height = outH;
+      const fCtx = fullCanvas.getContext("2d");
+      fCtx.fillStyle = baseBg;
+      fCtx.fillRect(0, 0, outW, outH);
+      fCtx.drawImage(uiCanvas, 0, 0);
+      const dataUrl = fullCanvas.toDataURL("image/jpeg", 0.86);
+      return { ok: true, dataUrl, overlayDataUrl, isDarkPage, viewport: { width: vw, height: vh } };
+    } catch (_) {
+      return { ok: false };
+    }
+  }
+
   // =========================================================================
   // 4. SAFE IN-PAGE STUDIO DOCK (ZERO innerHTML USAGE)
   // =========================================================================
@@ -1503,6 +1724,23 @@
 
       case "CHAMELEON_SHOW_AUDIO_GESTURE_PROMPT": {
         return showAudioGesturePrompt(message.compId);
+      }
+
+      case "CHAMELEON_SET_CAPTURE_MASK": {
+        const masked = message.masked === true;
+        if (masked) {
+          document.documentElement?.setAttribute("data-chameleon-capturing", "true");
+          await new Promise((resolve) => {
+            requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 40)));
+          });
+        } else {
+          document.documentElement?.removeAttribute("data-chameleon-capturing");
+        }
+        return { ok: true, masked };
+      }
+
+      case "CHAMELEON_CAPTURE_DOM_PAINT_SNAPSHOT": {
+        return captureDomPaintSnapshot();
       }
 
       case "CHAMELEON_PREVIEW_DRAFT_CONFIG": {

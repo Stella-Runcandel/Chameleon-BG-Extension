@@ -3534,6 +3534,41 @@ async function runUnitTests() {
     return "Verified Studio UI overhaul DOM structure, compact inspector, drag-drop, All Areas matching dock, Library dismissal, and zero innerHTML";
   });
 
+  await test("U54", "Static sticker default, Preview UI overlay/guides, 3D DOM customizable-only default, and dedicated reactive Text Readability", async () => {
+    const studioHtml = fs.readFileSync(path.join(__dirname, "..", "studio.html"), "utf8");
+    const studioJs = fs.readFileSync(path.join(__dirname, "..", "studio.js"), "utf8");
+    const dom3dJs = fs.readFileSync(path.join(__dirname, "..", "dom3d-view.js"), "utf8");
+    const rendererJs = fs.readFileSync(path.join(__dirname, "..", "renderer-engine.js"), "utf8");
+    const contentJs = fs.readFileSync(path.join(__dirname, "..", "content.js"), "utf8");
+    const contentCss = fs.readFileSync(path.join(__dirname, "..", "content.css"), "utf8");
+
+    const stickerGroups = StorageService.getComponentGroups({
+      groups: [{ id: "st_def", layerRole: "sticker", activeMediaId: "m1", playlist: ["m1"], mediaZoom: 35 }]
+    });
+    assert.strictEqual(stickerGroups[0].stickyPosition, true, "Stickers default to static/pinned (stickyPosition: true)");
+    const explicitScroll = StorageService.getComponentGroups({
+      groups: [{ id: "st_scr", layerRole: "sticker", activeMediaId: "m1", playlist: ["m1"], mediaZoom: 35, stickyPosition: false }]
+    });
+    assert.strictEqual(explicitScroll[0].stickyPosition, false, "Unchecked explicit stickyPosition: false still scrolls with content");
+
+    assert(studioHtml.includes('id="textReadabilityDetails"'), "Text Readability has its own dedicated section");
+    assert(studioHtml.includes('value="pixel-invert"'), "Reactive Pixel Invert (Windows-cursor style) option is available");
+    assert(studioHtml.includes("Static position (stay fixed on screen)") && studioHtml.includes("Static (stay fixed on screen)"),
+      "Static position naming replaces unclear Stick-in-place wording");
+    assert(!studioHtml.includes("Size, crop &amp; scroll") && !studioJs.includes("Size, crop & scroll"),
+      "Removed confusing & scroll label");
+    assert(studioHtml.includes('id="chkDom3dSuitableOnly" checked') && dom3dJs.includes("let suitableOnly = true;"),
+      "3D DOM View enables Customizable only by default");
+    assert(studioHtml.includes('id="previewOverlayImage"') && studioHtml.includes('id="previewRegionGuides"') && studioHtml.includes('id="previewOverlayModeSelect"'),
+      "Preview includes website UI overlay and region guides");
+    assert(contentJs.includes("CHAMELEON_SET_CAPTURE_MASK") && contentCss.includes("data-chameleon-capturing") && contentCss.includes('data-chameleon-text-contrast="pixel-invert"'),
+      "Capture mask and reactive pixel-invert styles are wired cleanly");
+    assert(rendererJs.includes("applyPerElementAdaptiveContrast") && rendererJs.includes('textContrastMode === "pixel-invert"'),
+      "Renderer implements per-element local contrast sampling and pixel-invert mode");
+
+    return "Verified static sticker defaults, Preview overlay/guides, 3D DOM default filter, and per-region/pixel Text Readability";
+  });
+
   const failed = results.filter((r) => r.status === "FAIL");
   const report = {
     suite: "Tier 1 — Node.js Unit Tests",

@@ -155,7 +155,7 @@
     let searchQuery = "";
     let minDepth = 0;
     let maxDepth = 20;
-    let suitableOnly = false;
+    let suitableOnly = true;
 
     let isDragging = false;
     let dragMode = "orbit"; // "orbit" | "pan"
@@ -985,10 +985,14 @@
         draw3dScene();
       });
 
-      getEl("chkDom3dSuitableOnly")?.addEventListener("change", (e) => {
-        suitableOnly = Boolean(e.target.checked);
-        draw3dScene();
-      });
+      const suitableCheckEl = getEl("chkDom3dSuitableOnly");
+      if (suitableCheckEl) {
+        suitableOnly = Boolean(suitableCheckEl.checked);
+        suitableCheckEl.addEventListener("change", (e) => {
+          suitableOnly = Boolean(e.target.checked);
+          draw3dScene();
+        });
+      }
 
       document.querySelectorAll("[data-dom3d-preset]").forEach((btn) => {
         btn.addEventListener("click", () => {
