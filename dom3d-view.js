@@ -4,16 +4,16 @@
   const DEFAULT_CAMERA = {
     yaw: -0.58,
     pitch: 0.62,
-    zoom: 1.0,
+    zoom: 0.88,
     panX: 0,
-    panY: 0
+    panY: 22
   };
 
   const CAMERA_PRESETS = {
-    iso: { yaw: -0.58, pitch: 0.62, zoom: 1.0, panX: 0, panY: 0 },
-    top: { yaw: 0.0, pitch: 1.42, zoom: 0.95, panX: 0, panY: 0 },
-    side: { yaw: -1.18, pitch: 0.24, zoom: 1.05, panX: 0, panY: 0 },
-    front: { yaw: 0.0, pitch: 0.05, zoom: 0.95, panX: 0, panY: 0 }
+    iso: { yaw: -0.58, pitch: 0.62, zoom: 0.88, panX: 0, panY: 22 },
+    top: { yaw: 0.0, pitch: 1.42, zoom: 0.9, panX: 0, panY: 16 },
+    side: { yaw: -1.18, pitch: 0.24, zoom: 0.95, panX: 0, panY: 16 },
+    front: { yaw: 0.0, pitch: 0.05, zoom: 0.9, panX: 0, panY: 16 }
   };
 
   const LANDMARK_TAGS = new Set(["header", "nav", "main", "aside", "footer", "section", "article"]);
@@ -129,9 +129,9 @@
 
   function formatModeLabel(suitability) {
     if (!suitability) return "Unknown";
-    if (suitability.recommendedMode === "mode-a") return "Mode A • Whole Website";
-    if (suitability.recommendedMode === "mode-b") return "Mode B • Layered Section";
-    if (suitability.recommendedMode === "mode-c") return "Mode C • Inline Background";
+    if (suitability.recommendedMode === "mode-a") return "Whole Website · Full Backdrop";
+    if (suitability.recommendedMode === "mode-b") return "Layered Section · Recommended";
+    if (suitability.recommendedMode === "mode-c") return "Simple Section · Images Only";
     return suitability.badgeText || "Not Suitable";
   }
 

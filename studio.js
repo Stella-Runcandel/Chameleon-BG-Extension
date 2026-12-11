@@ -81,9 +81,21 @@
   let detectedComponents = [];
   let frameNotices = [];
   let selectedCompId = "root_page";
+  let selectedGroupId = null;
   let editorSideView = "appearance";
   const areaGroupOpenStates = new Map();
-  let mapOutlineOpen = false;
+  let centerMapViewMode = "outline";
+  let libraryPrefsBannerDismissedForVisit = false;
+  const LIBRARY_PREFS_NOTE_HIDDEN_KEY = "chameleon_hide_library_prefs_note";
+  function syncLibraryPrefsBannerVisibility() {
+    const banner = document.getElementById("libraryPreferencesBanner");
+    const toggleBtn = document.getElementById("btnToggleLibraryPrefsNote");
+    let permHidden = false;
+    try { permHidden = localStorage.getItem(LIBRARY_PREFS_NOTE_HIDDEN_KEY) === "1"; } catch (_) {}
+    const shouldHide = permHidden || libraryPrefsBannerDismissedForVisit;
+    if (banner) banner.hidden = shouldHide;
+    if (toggleBtn) toggleBtn.setAttribute("aria-pressed", String(!shouldHide));
+  }
   let mediaItems = [];
   let storageStats = { itemCount: 0, formattedTotal: "0 B" };
   let globalSettings = {
@@ -106,18 +118,27 @@
 
   const studioObjectUrls = new Set();
   let activeMediaRenderUrls = new Set();
+  let playlistThumbUrls = new Set();
   let mediaRenderRevision = 0;
   let settingsSectionObserver = null;
   let framingPreviewUrl = null;
+  const framingPreviewUrls = new Set();
   let framingPreviewRevision = 0;
   let previewSelectedMediaId = null;
   let previewRotationTimer = null;
   let previewCaptureRevision = 0;
   let studioReady = false;
+  let pickerContextRole = null;
+  let prePickerWorkingSnapshot = null;
+  let lastInspectorSelectionKey = "";
 
   function releaseFramingPreviewUrl() {
     if (framingPreviewUrl) URL.revokeObjectURL(framingPreviewUrl);
     framingPreviewUrl = null;
+    for (const url of framingPreviewUrls) {
+      try { URL.revokeObjectURL(url); } catch (_) {}
+    }
+    framingPreviewUrls.clear();
   }
 
   function releaseStudioUrlSet(urlSet) {
@@ -130,6 +151,7 @@
 
   function revokeAllStudioUrls() {
     releaseFramingPreviewUrl();
+    releaseStudioUrlSet(playlistThumbUrls);
     for (const url of studioObjectUrls) {
       try { URL.revokeObjectURL(url); } catch (_) {}
     }
@@ -149,8 +171,8 @@
            workingSiteConfig.matchScope !== savedSiteConfig.matchScope;
   }
 
-  function pushUndoState() {
-    undoStack.push(deepClone(workingSiteConfig));
+  function pushUndoState(snapshot = workingSiteConfig) {
+    undoStack.push(deepClone(snapshot));
     if (undoStack.length > MAX_HISTORY_STEPS) undoStack.shift();
     redoStack.length = 0;
     updateTopbarDraftControls();
@@ -425,25 +447,158 @@
     if (currentView === "preview") renderMediaFramingPreview();
   }
 
-  function updateMediaFramingVisual() {
-    const cfg = workingSiteConfig.components?.[selectedCompId] || {};
-    const framing = ChameleonStorageService.normalizeMediaFraming(cfg);
-    for (const [id, value] of [["Zoom", framing.zoom], ["PositionX", framing.x], ["PositionY", framing.y]]) {
-      document.getElementById(`sliderMedia${id}`).value = String(value);
-      document.getElementById(`valMedia${id}`).textContent = `${value}%`;
+  function getGroupRole(group) {
+    if (typeof ChameleonStorageService?.classifyLayerRole === "function") {
+      return ChameleonStorageService.classifyLayerRole(group);
     }
-    const media = document.querySelector("#mediaFramingVisual > *");
-    if (media) {
-      media.style.transformOrigin = `${framing.x}% ${framing.y}%`;
-      media.style.transform = `scale(${framing.zoom / 100})`;
-      if (media.tagName === "VIDEO" || media.tagName === "IMG") media.style.objectPosition = `${framing.x}% ${framing.y}%`;
-      else media.style.backgroundPosition = `${framing.x}% ${framing.y}%`;
+    if (!group || typeof group !== "object") return "background";
+    if (group.layerRole === "sticker") return "sticker";
+    const zoom = Number(group.mediaZoom ?? 100);
+    return (Number.isFinite(zoom) && zoom < 100) ? "sticker" : "background";
+  }
+
+  function applyMediaLayerStylesToNode(media, cfg) {
+    if (!media || !cfg) return;
+    const framing = ChameleonStorageService.normalizeMediaFraming(cfg);
+    const rot = Math.max(-180, Math.min(180, Number(cfg.rotationDeg || 0)));
+    const scaleFactor = framing.zoom <= 0 ? 0.002 : (framing.zoom / 100);
+    const fitMode = cfg.fitMode || "cover";
+    const effectiveFit = (framing.zoom < 100 && fitMode === "cover") ? "contain" : fitMode;
+    media.style.transformOrigin = `${framing.x}% ${framing.y}%`;
+    media.style.transform = rot !== 0 ? `scale(${scaleFactor}) rotate(${rot}deg)` : `scale(${scaleFactor})`;
+    media.style.opacity = String(Math.max(0, Math.min(100, Number(cfg.opacity ?? 85))) / 100);
+    if (media.tagName === "VIDEO" || media.tagName === "IMG") {
+      media.style.objectFit = effectiveFit === "repeat" ? "cover" : effectiveFit;
+      media.style.objectPosition = `${framing.x}% ${framing.y}%`;
+    } else {
+      media.style.backgroundSize = effectiveFit === "contain" ? "contain" : (effectiveFit === "fill" ? "100% 100%" : "cover");
+      media.style.backgroundPosition = `${framing.x}% ${framing.y}%`;
     }
   }
 
+  function syncPreviewLayerSelector(groups) {
+    const layerSel = document.getElementById("previewLayerSelect");
+    if (!layerSel) return;
+    layerSel.replaceChildren();
+    if (!groups.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "No layers";
+      layerSel.appendChild(opt);
+      layerSel.disabled = true;
+      return;
+    }
+    const stickerItems = [];
+    let bgItem = null;
+    let stickerCount = 0;
+    groups.forEach((grp) => {
+      const role = getGroupRole(grp);
+      if (role === "background" && !bgItem) {
+        bgItem = { grp, role };
+      } else {
+        stickerCount++;
+        stickerItems.push({ grp, role: "sticker", num: stickerCount });
+      }
+    });
+    const orderedDisplay = [...stickerItems.reverse(), ...(bgItem ? [bgItem] : [])];
+    orderedDisplay.forEach(({ grp, role, num }) => {
+      const opt = document.createElement("option");
+      opt.value = grp.id;
+      const zoomPct = Math.round(Number(grp.mediaZoom ?? 100));
+      opt.textContent = role === "background"
+        ? `Background (${zoomPct}%)`
+        : `${grp.name || `Sticker ${num}`} (${zoomPct}%)`;
+      layerSel.appendChild(opt);
+    });
+    if (!groups.some((g) => g.id === selectedGroupId)) {
+      selectedGroupId = orderedDisplay[0]?.grp?.id || groups[0].id;
+    }
+    layerSel.value = selectedGroupId || groups[0].id;
+    layerSel.disabled = groups.length < 2;
+  }
+
+  function updateMediaFramingVisual() {
+    const compCfg = workingSiteConfig.components?.[selectedCompId] || {};
+    const groups = ChameleonStorageService.getComponentGroups(compCfg);
+    const cfg = getActiveGroupFromConfig(compCfg, false) || compCfg;
+    const framing = ChameleonStorageService.normalizeMediaFraming(cfg);
+    const rot = Math.max(-180, Math.min(180, Number(cfg.rotationDeg || 0)));
+    const sticky = Boolean(cfg.stickyPosition);
+    for (const [id, value] of [["Zoom", framing.zoom], ["PositionX", framing.x], ["PositionY", framing.y]]) {
+      const sl = document.getElementById(`sliderMedia${id}`);
+      const val = document.getElementById(`valMedia${id}`);
+      if (sl) sl.value = String(value);
+      if (val) val.textContent = `${value}%`;
+      const inspSl = document.getElementById(`sliderInspector${id === "Zoom" ? "Zoom" : (id === "PositionX" ? "PosX" : "PosY")}`);
+      const inspVal = document.getElementById(`valInspector${id === "Zoom" ? "Zoom" : (id === "PositionX" ? "PosX" : "PosY")}`);
+      if (inspSl) inspSl.value = String(value);
+      if (inspVal) inspVal.textContent = `${value}%`;
+    }
+    const prevRot = document.getElementById("sliderMediaRotation");
+    const prevRotVal = document.getElementById("valMediaRotation");
+    if (prevRot) prevRot.value = String(rot);
+    if (prevRotVal) prevRotVal.textContent = `${rot}°`;
+    const prevOpacityVal = Math.max(5, Math.min(100, Number(cfg.opacity ?? 85)));
+    const prevOpacity = document.getElementById("sliderPreviewOpacity");
+    const prevOpacityReadout = document.getElementById("valPreviewOpacity");
+    if (prevOpacity) prevOpacity.value = String(prevOpacityVal);
+    if (prevOpacityReadout) prevOpacityReadout.textContent = `${prevOpacityVal}%`;
+    const prevSticky = document.getElementById("chkPreviewStickyPosition");
+    if (prevSticky) prevSticky.checked = sticky;
+    const prevNote = document.getElementById("previewLayerNote");
+    if (prevNote) {
+      const role = getGroupRole(cfg);
+      prevNote.textContent = (selectedCompId === "root_page" && role === "sticker")
+        ? "Tip: On complex sites like ChatGPT, inner sections can overlap Entire Website stickers. Target Main Content if clipped."
+        : "Use ← Back and Forward → in the top bar anytime to undo or redo framing.";
+    }
+
+    const activeRole = getGroupRole(cfg);
+    const frameHeading = document.querySelector(".media-framing-controls h3");
+    if (frameHeading) {
+      frameHeading.textContent = activeRole === "sticker" ? "Frame this sticker" : "Frame this background";
+    }
+    const activeGroupRowTitle = document.querySelector(`.media-group-row.active .media-group-title`);
+    if (activeGroupRowTitle && cfg.id) {
+      const customName = cfg.name && !/^Layer \d+$/i.test(cfg.name)
+        ? cfg.name
+        : (activeRole === "background" ? "Background" : "Sticker");
+      activeGroupRowTitle.textContent = activeRole === "background"
+        ? customName
+        : `${customName} (${Math.round(framing.zoom)}%)`;
+    }
+    const activeLayerItem = document.querySelector(`.preview-layer-item[data-group-id="${cfg.id}"] > *`) ||
+      document.querySelector("#mediaFramingVisual > *");
+    if (activeLayerItem) {
+      applyMediaLayerStylesToNode(activeLayerItem, cfg);
+    }
+    document.querySelectorAll(".preview-layer-item").forEach((node) => {
+      node.classList.toggle("is-selected", node.dataset.groupId === cfg.id);
+    });
+    const veil = document.querySelector("#mediaFramingVisual .preview-dimmer-veil");
+    if (veil) {
+      const hasBg = ChameleonStorageService.hasFullAreaBackground(groups);
+      if (hasBg) {
+        const tintAlpha = Math.max(0, Math.min(0.85, Number(compCfg.tintOpacity ?? 20) / 100));
+        const hex = String(compCfg.tintColor || "#0f172a").replace("#", "");
+        const r = parseInt(hex.slice(0, 2), 16) || 15;
+        const g = parseInt(hex.slice(2, 4), 16) || 23;
+        const b = parseInt(hex.slice(4, 6), 16) || 42;
+        veil.style.backgroundColor = `rgba(${r}, ${g}, ${b}, ${tintAlpha})`;
+        veil.hidden = false;
+      } else {
+        veil.style.backgroundColor = "transparent";
+        veil.hidden = true;
+      }
+    }
+    const targetRegion = document.getElementById("previewTargetRegion");
+    if (targetRegion) targetRegion.classList.toggle("is-draggable", Boolean(activeLayerItem));
+  }
+
   function setMediaFramingControlsEnabled(enabled) {
-    for (const id of ["sliderMediaZoom", "sliderMediaPositionX", "sliderMediaPositionY"]) {
-      document.getElementById(id).disabled = !enabled;
+    for (const id of ["sliderMediaZoom", "sliderMediaPositionX", "sliderMediaPositionY", "sliderMediaRotation", "sliderPreviewOpacity", "chkPreviewStickyPosition"]) {
+      const el = document.getElementById(id);
+      if (el) el.disabled = !enabled;
     }
   }
 
@@ -466,14 +621,17 @@
   }
 
   function updatePreviewMediaChoices() {
-    const cfg = workingSiteConfig.components?.[selectedCompId] || {};
-    const ids = ChameleonStorageService.getPreviewMediaIds(cfg);
+    const compCfg = workingSiteConfig.components?.[selectedCompId] || {};
+    const activeGrp = getActiveGroupFromConfig(compCfg, false);
+    const ids = activeGrp
+      ? ChameleonStorageService.getPreviewMediaIds(activeGrp)
+      : ChameleonStorageService.getPreviewMediaIds(compCfg);
     const select = document.getElementById("previewMediaSelect");
     if (!ids.includes(previewSelectedMediaId)) previewSelectedMediaId = ids[0] || null;
     select.replaceChildren();
     if (!ids.length) {
       const option = document.createElement("option");
-      option.textContent = "No background assigned";
+      option.textContent = "No media assigned";
       option.value = "";
       select.appendChild(option);
     } else {
@@ -486,15 +644,27 @@
       }
     }
     select.value = previewSelectedMediaId || "";
-    select.disabled = ids.length < 2;
-    document.getElementById("previewModeSelect").disabled = ids.length < 2;
+    const multiMedia = ids.length >= 2;
+    select.disabled = !multiMedia;
+    const modeSelect = document.getElementById("previewModeSelect");
+    const modeLabel = document.getElementById("previewModeSelectLabel");
+    if (modeSelect) {
+      modeSelect.disabled = !multiMedia;
+      modeSelect.hidden = !multiMedia;
+    }
+    if (modeLabel) modeLabel.hidden = !multiMedia;
+    const prevBtn = document.getElementById("btnPreviewMediaPrev");
+    const nextBtn = document.getElementById("btnPreviewMediaNext");
+    if (prevBtn) prevBtn.hidden = !multiMedia;
+    if (nextBtn) nextBtn.hidden = !multiMedia;
     return ids;
   }
 
   function schedulePreviewRotation(ids) {
     stopPreviewRotation();
     if (currentView !== "preview" || ids.length < 2 || document.getElementById("previewModeSelect").value !== "playlist") return;
-    const cfg = workingSiteConfig.components?.[selectedCompId] || {};
+    const compCfg = workingSiteConfig.components?.[selectedCompId] || {};
+    const cfg = getActiveGroupFromConfig(compCfg, false) || compCfg;
     const seconds = Math.max(3, Math.min(3600, Number(cfg.rotationIntervalSec) || 15));
     previewRotationTimer = setTimeout(() => {
       previewSelectedMediaId = ids[(ids.indexOf(previewSelectedMediaId) + 1) % ids.length];
@@ -509,6 +679,10 @@
     const chooseButton = document.getElementById("btnChoosePreviewBackground");
     const comp = detectedComponents.find((item) => item.id === selectedCompId) || detectedComponents[0];
     document.getElementById("mediaFramingAreaName").textContent = comp?.label || "Selected area";
+    const compCfg = workingSiteConfig.components?.[selectedCompId] || {};
+    const groups = ChameleonStorageService.getComponentGroups(compCfg)
+      .filter((g) => g && g.enabled !== false && (g.activeMediaId || (Array.isArray(g.playlist) && g.playlist.length > 0)));
+    syncPreviewLayerSelector(groups);
     const ids = updatePreviewMediaChoices();
     schedulePreviewRotation(ids);
     visual.replaceChildren();
@@ -516,9 +690,8 @@
     setMediaFramingControlsEnabled(false);
     releaseFramingPreviewUrl();
     updateMediaFramingVisual();
-    const mediaId = previewSelectedMediaId;
-    if (!mediaId) {
-      notice.textContent = "Choose a background for this area to see it here.";
+    if (!groups.length || !previewSelectedMediaId) {
+      notice.textContent = "Choose a background or sticker for this area to see it here.";
       notice.hidden = false;
       chooseButton.hidden = false;
       return;
@@ -527,31 +700,62 @@
     notice.hidden = false;
     chooseButton.hidden = true;
     try {
-      const record = await ChameleonStorageService.getMediaRecordWithBlob(mediaId);
-      if (revision !== framingPreviewRevision || currentView !== "preview") return;
-      if (!record || (record.mediaType !== "preset" && !record.blob)) {
-        notice.textContent = "This background is missing from your library. Choose another item.";
+      const hasBg = ChameleonStorageService.hasFullAreaBackground(groups);
+      let bgOrder = 0;
+      let stickerOrder = 0;
+      const loadedNodes = [];
+      for (const grp of groups) {
+        const isSelectedGrp = grp.id === selectedGroupId;
+        const mediaId = isSelectedGrp
+          ? (previewSelectedMediaId || grp.activeMediaId || grp.playlist?.[0])
+          : (grp.activeMediaId || grp.playlist?.[0]);
+        if (!mediaId) continue;
+        const record = await ChameleonStorageService.getMediaRecordWithBlob(mediaId);
+        if (revision !== framingPreviewRevision || currentView !== "preview") return;
+        if (!record || (record.mediaType !== "preset" && !record.blob)) continue;
+
+        const wrap = document.createElement("div");
+        wrap.className = `preview-layer-item${isSelectedGrp ? " is-selected" : ""}`;
+        wrap.dataset.groupId = grp.id;
+        const role = getGroupRole(grp);
+        wrap.style.zIndex = String(role === "background" ? (bgOrder++) : (200 + (stickerOrder++)));
+
+        let media;
+        if (record.mediaType === "preset") {
+          media = document.createElement("div");
+          media.className = "media-framing-preset";
+          media.style.background = record.gradient;
+        } else {
+          media = document.createElement(record.mediaType === "video" ? "video" : "img");
+          const objUrl = URL.createObjectURL(record.blob);
+          framingPreviewUrls.add(objUrl);
+          media.src = objUrl;
+          if (record.mediaType === "video") {
+            media.controls = isSelectedGrp && groups.length === 1;
+            media.muted = true;
+            media.loop = true;
+            media.preload = "metadata";
+          } else {
+            media.alt = record.name || "Selected layer";
+          }
+        }
+        applyMediaLayerStylesToNode(media, grp);
+        wrap.appendChild(media);
+        loadedNodes.push(wrap);
+      }
+
+      if (!loadedNodes.length) {
+        notice.textContent = "Assigned media is missing from your library. Choose another item.";
         chooseButton.hidden = false;
         return;
       }
-      let media;
-      if (record.mediaType === "preset") {
-        media = document.createElement("div");
-        media.className = "media-framing-preset";
-        media.style.background = record.gradient;
-      } else {
-        media = document.createElement(record.mediaType === "video" ? "video" : "img");
-        framingPreviewUrl = URL.createObjectURL(record.blob);
-        media.src = framingPreviewUrl;
-        if (record.mediaType === "video") {
-          media.controls = true;
-          media.muted = true;
-          media.preload = "metadata";
-        } else {
-          media.alt = record.name || "Selected background";
-        }
-      }
-      visual.appendChild(media);
+
+      for (const node of loadedNodes) visual.appendChild(node);
+      const veil = document.createElement("div");
+      veil.className = "preview-dimmer-veil";
+      veil.hidden = !hasBg;
+      visual.appendChild(veil);
+
       visual.hidden = false;
       notice.hidden = true;
       setMediaFramingControlsEnabled(true);
@@ -580,10 +784,12 @@
     const revision = ++previewCaptureRevision;
     const status = document.getElementById("previewSnapshotStatus");
     if (!targetTabId || !chrome.tabs?.captureVisibleTab) {
-      status.textContent = "Website capture is unavailable. You can still preview and frame the assigned background.";
+      status.textContent = "Snapshot unavailable · drag/frame below";
+      status.title = "Website capture is unavailable. You can still preview and frame the assigned background.";
       return;
     }
-    status.textContent = "Loading website preview…";
+    status.textContent = "Capturing snapshot…";
+    status.title = "Capturing a live snapshot of the website tab…";
     let originalTabId = null;
     let windowId = null;
     try {
@@ -662,13 +868,22 @@
       image.src = dataUrl;
       image.hidden = false;
       if (rect) {
-        status.textContent = "Website preview ready. Framing changes update the live tab automatically.";
+        status.textContent = "Snapshot ready · live synced";
+        status.title = "Website preview ready. Framing changes update the live tab automatically.";
       } else {
-        status.textContent = "The selected area is outside the visible page. Scroll it into view and refresh the snapshot.";
+        status.textContent = "Area off-screen · scroll tab & capture";
+        status.title = "The selected area is outside the visible page. Scroll it into view and click Website snapshot capture.";
       }
     } catch (error) {
       if (revision === previewCaptureRevision && currentView === "preview") {
-        status.textContent = `Website capture unavailable: ${error?.message || error}. Background framing remains available.`;
+        const rawMsg = String(error?.message || error || "");
+        const fullMsg = /activeTab|permission/i.test(rawMsg)
+          ? `Website snapshot not captured yet — click Website snapshot capture or open ChameleonBG on ${targetHostname}.`
+          : `Website capture unavailable: ${rawMsg}.`;
+        status.textContent = /activeTab|permission/i.test(rawMsg)
+          ? "No snapshot yet · click capture"
+          : "Snapshot unavailable · framing ready";
+        status.title = fullMsg;
       }
     } finally {
       if (originalTabId != null && originalTabId !== targetTabId && windowId != null) {
@@ -754,7 +969,8 @@
     for (const [category, items] of groups.entries()) {
       const group = document.createElement("details");
       group.className = "area-group";
-      group.open = query ? true : (areaGroupOpenStates.get(category) ?? (category === "Whole Page" || items.some((comp) => comp.id === selectedCompId)));
+      const autoExpandAll = filtered.length <= 20;
+      group.open = query ? true : (areaGroupOpenStates.get(category) ?? (autoExpandAll || category === "Whole Page" || items.some((comp) => comp.id === selectedCompId)));
       const header = document.createElement("summary");
       header.className = "area-group-title";
       const groupName = document.createElement("span");
@@ -779,14 +995,19 @@
         row.setAttribute("aria-current", comp.id === selectedCompId ? "true" : "false");
 
         const cfg = workingSiteConfig.components?.[comp.id];
-        const count = cfg?.playlist?.length || (cfg?.activeMediaId ? 1 : 0);
+        const compGroups = cfg ? ChameleonStorageService.getComponentGroups(cfg).filter((g) => (g.playlist?.length || g.activeMediaId)) : [];
+        const bgCnt = compGroups.filter((g) => getGroupRole(g) === "background").length;
+        const stCnt = compGroups.filter((g) => getGroupRole(g) === "sticker").length;
+        const pillParts = [];
+        if (bgCnt > 0) pillParts.push("BG");
+        if (stCnt > 0) pillParts.push(`${stCnt} sticker${stCnt === 1 ? "" : "s"}`);
 
         let badgeClass = "status-pill";
-        let badgeText = count > 0 ? `${count} media` : "Default";
+        let badgeText = pillParts.length > 0 ? pillParts.join(" + ") : "Default";
         if (comp.matchStatus === "ambiguous" || comp.matchStatus === "missing" || comp.matchStatus === "unsupported-frame") {
           badgeClass += " warn";
           badgeText = comp.matchStatus;
-        } else if (count > 0) {
+        } else if (pillParts.length > 0) {
           badgeClass += " active";
         }
 
@@ -930,11 +1151,23 @@
     if (selectedName) selectedName.textContent = selectedComp ? getComponentDisplayLabel(selectedComp) : "No area selected";
     if (assignedSummary) {
       const cfg = selectedComp ? workingSiteConfig.components?.[selectedComp.id] : null;
-      const playlist = Array.isArray(cfg?.playlist) ? cfg.playlist : (cfg?.activeMediaId ? [cfg.activeMediaId] : []);
-      const activeMedia = playlist.length ? allMediaItems.find((item) => item.id === (cfg?.activeMediaId || playlist[0])) : null;
-      assignedSummary.textContent = playlist.length
-        ? `${playlist.length} background${playlist.length === 1 ? "" : "s"}${activeMedia ? ` · Active: ${activeMedia.name}` : ""}`
-        : "No background assigned";
+      const groups = cfg ? ChameleonStorageService.getComponentGroups(cfg).filter((g) => (g.playlist?.length || g.activeMediaId)) : [];
+      const bgCount = groups.filter((g) => getGroupRole(g) === "background").length;
+      const stickerCount = groups.filter((g) => getGroupRole(g) === "sticker").length;
+      const parts = [];
+      if (bgCount > 0) parts.push("Background");
+      if (stickerCount > 0) parts.push(`${stickerCount} sticker${stickerCount === 1 ? "" : "s"}`);
+      const primaryGrp = groups[0] || cfg;
+      const activeId = primaryGrp?.activeMediaId || primaryGrp?.playlist?.[0];
+      const activeMedia = activeId ? allMediaItems.find((item) => item.id === activeId) : null;
+      assignedSummary.textContent = parts.length
+        ? `${parts.join(" + ")}${activeMedia ? ` · ${activeMedia.name}` : ""}`
+        : "Nothing assigned yet";
+      const mapPickerBtn = document.getElementById("btnOpenEditorMediaPicker");
+      if (mapPickerBtn) {
+        mapPickerBtn.textContent = bgCount > 0 ? "Change background" : "Set background";
+        mapPickerBtn.classList.toggle("btn-primary", bgCount === 0 && stickerCount === 0);
+      }
     }
 
     if (!tree) {
@@ -987,11 +1220,16 @@
         const side = document.createElement("span");
         side.className = "map-tree-row-side";
         const cfg = workingSiteConfig.components?.[comp.id];
-        const count = cfg?.playlist?.length || (cfg?.activeMediaId ? 1 : 0);
-        if (count > 0) {
+        const compGroups = cfg ? ChameleonStorageService.getComponentGroups(cfg).filter((g) => (g.playlist?.length || g.activeMediaId)) : [];
+        const bgCount = compGroups.filter((g) => getGroupRole(g) === "background").length;
+        const stickerCount = compGroups.filter((g) => getGroupRole(g) === "sticker").length;
+        if (compGroups.length > 0) {
           const mediaPill = document.createElement("span");
           mediaPill.className = "map-media-count";
-          mediaPill.textContent = `${count} media`;
+          const pillParts = [];
+          if (bgCount > 0) pillParts.push("BG");
+          if (stickerCount > 0) pillParts.push(`${stickerCount} sticker${stickerCount === 1 ? "" : "s"}`);
+          mediaPill.textContent = pillParts.join(" + ");
           side.appendChild(mediaPill);
         }
         const activeMediaId = cfg?.activeMediaId || cfg?.playlist?.[0] || null;
@@ -1117,17 +1355,10 @@
       .map((comp) => ({ comp, rect: getComponentMapRect(comp) }))
       .filter(({ rect }) => [rect.x, rect.y, rect.w, rect.h].every(Number.isFinite) && rect.w > 0 && rect.h > 0)
       .sort((a, b) => (b.rect.w * b.rect.h) - (a.rect.w * a.rect.h));
-    const hasOversizedRegions = regions.some(({ rect }) => rect.w > 1.2 || rect.h > 1.2 || rect.x < -0.2 || rect.y < -0.2);
-    const hasConflictingRegions = regions.some(({ rect: a }, index) => regions.slice(index + 1).some(({ rect: b }) => {
-      const overlapW = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
-      const overlapH = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
-      const areaA = a.w * a.h;
-      const areaB = b.w * b.h;
-      return overlapW * overlapH > Math.min(areaA, areaB) * 0.85 && Math.min(areaA, areaB) > Math.max(areaA, areaB) * 0.6;
-    }));
-    const outlineUnavailable = hasOversizedRegions || hasConflictingRegions || regions.length > 14;
+    const hasOversizedRegions = regions.some(({ rect }) => rect.w > 1.35 || rect.h > 1.35 || rect.x < -0.25 || rect.y < -0.25);
+    const outlineUnavailable = regions.length === 0 || hasOversizedRegions || regions.length > 24;
     if (!outlineUnavailable) {
-      const visibleRegions = regions.slice(0, 14);
+      const visibleRegions = regions.slice(0, 20);
       const selectedRegion = regions.find(({ comp }) => comp.id === selectedCompId);
       if (selectedRegion && !visibleRegions.includes(selectedRegion)) visibleRegions.push(selectedRegion);
       for (const { comp, rect } of visibleRegions) {
@@ -1152,50 +1383,217 @@
       }
       outline.append(outlineHeading, frame);
     }
+
+    const outlineWrap = document.createElement("div");
+    outlineWrap.className = "map-outline-view";
     if (outlineUnavailable) {
       const note = document.createElement("p");
       note.className = "map-outline-inline-note";
-      note.textContent = "Position outline hidden: this page has overlapping or very long regions. Use the hierarchy for exact selection.";
-      stage.append(treeRoot, note);
+      note.textContent = "Page outline is unavailable for this layout — showing Area List below.";
+      outlineWrap.appendChild(note);
+      outlineWrap.hidden = centerMapViewMode !== "outline";
+      treeRoot.hidden = false;
+      stage.append(outlineWrap, treeRoot);
     } else {
-      const outlineDisclosure = document.createElement("details");
-      outlineDisclosure.className = "map-outline-disclosure";
-      outlineDisclosure.open = mapOutlineOpen;
-      const outlineToggle = document.createElement("summary");
-      outlineToggle.textContent = "Show approximate page outline";
-      outlineDisclosure.append(outlineToggle, outline);
-      outlineDisclosure.addEventListener("toggle", () => { mapOutlineOpen = outlineDisclosure.open; });
-      stage.append(treeRoot, outlineDisclosure);
+      outlineWrap.appendChild(outline);
+      outlineWrap.hidden = centerMapViewMode !== "outline";
+      treeRoot.hidden = centerMapViewMode !== "list";
+      stage.append(outlineWrap, treeRoot);
     }
     stage.scrollTop = previousScrollTop;
+  }
+
+  function setCenterMapViewMode(mode) {
+    centerMapViewMode = mode === "list" ? "list" : "outline";
+    const btnOutline = document.getElementById("btnMapViewOutline");
+    const btnList = document.getElementById("btnMapViewList");
+    if (btnOutline) {
+      const active = centerMapViewMode === "outline";
+      btnOutline.classList.toggle("active", active);
+      btnOutline.setAttribute("aria-selected", String(active));
+    }
+    if (btnList) {
+      const active = centerMapViewMode === "list";
+      btnList.classList.toggle("active", active);
+      btnList.setAttribute("aria-selected", String(active));
+    }
+    renderCenterLayoutMap();
+  }
+
+  function createGroupConfigFromSource(src = {}, index = 0, defaultSticky = false) {
+    const playlist = Array.isArray(src.playlist)
+      ? [...src.playlist.filter(Boolean)]
+      : (src.activeMediaId ? [src.activeMediaId] : []);
+    const zoom = Number.isFinite(Number(src.mediaZoom)) ? Number(src.mediaZoom) : 100;
+    const role = (src.layerRole === "sticker" || zoom < 100) ? "sticker" : "background";
+    const defaultName = role === "sticker" ? `Sticker ${index + 1}` : "Background";
+    const defaultOpacity = role === "sticker" ? 100 : 85;
+    return {
+      id: typeof src.id === "string" && src.id && src.id !== "root_page" ? src.id : `grp_${Date.now().toString(36)}_${index + 1}`,
+      name: typeof src.name === "string" && src.name.trim() ? src.name.trim() : defaultName,
+      layerRole: role,
+      enabled: src.enabled !== false,
+      playlist,
+      activeMediaId: src.activeMediaId || playlist[0] || null,
+      rotationIntervalSec: Number(src.rotationIntervalSec || 0),
+      rotationMode: src.rotationMode || "preset",
+      shuffle: Boolean(src.shuffle),
+      rotationWaitForVideoEnd: src.rotationWaitForVideoEnd !== false,
+      fitMode: src.fitMode || "cover",
+      mediaZoom: zoom,
+      mediaPositionX: Number.isFinite(Number(src.mediaPositionX)) ? Number(src.mediaPositionX) : 50,
+      mediaPositionY: Number.isFinite(Number(src.mediaPositionY)) ? Number(src.mediaPositionY) : 50,
+      rotationDeg: Number.isFinite(Number(src.rotationDeg)) ? Number(src.rotationDeg) : 0,
+      stickyPosition: typeof src.stickyPosition === "boolean" ? src.stickyPosition : defaultSticky,
+      opacity: Number.isFinite(Number(src.opacity)) ? Number(src.opacity) : defaultOpacity,
+      brightness: Number.isFinite(Number(src.brightness)) ? Number(src.brightness) : 100,
+      contrast: Number.isFinite(Number(src.contrast)) ? Number(src.contrast) : 100,
+      saturation: Number.isFinite(Number(src.saturation)) ? Number(src.saturation) : 100,
+      blur: Number.isFinite(Number(src.blur)) ? Number(src.blur) : 0,
+      videoMuted: typeof src.videoMuted === "boolean" ? src.videoMuted : true,
+      videoVolume: Number.isFinite(Number(src.videoVolume)) ? Number(src.videoVolume) : 35,
+      videoPaused: Boolean(src.videoPaused),
+      videoAudioRequestedAt: Number(src.videoAudioRequestedAt || 0),
+      videoLoopStartSec: Number(src.videoLoopStartSec || 0),
+      videoLoopEndSec: Number(src.videoLoopEndSec || 0)
+    };
+  }
+
+  function normalizeGroupStackOrder(groups) {
+    if (!Array.isArray(groups) || groups.length <= 1) return groups || [];
+    const bg = [];
+    const stickers = [];
+    for (const grp of groups) {
+      if (!grp || typeof grp !== "object") continue;
+      if (getGroupRole(grp) === "background" && bg.length === 0) bg.push(grp);
+      else stickers.push(grp);
+    }
+    groups.splice(0, groups.length, ...bg, ...stickers);
+    return groups;
+  }
+
+  async function cycleActiveLayerPlaylist(delta = 1) {
+    const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
+    if (!comp) return;
+    const cfg = ensureComponentInWorkingConfig(comp);
+    const activeGrp = getActiveGroupFromConfig(cfg, false);
+    if (!activeGrp) return;
+    const playlist = Array.isArray(activeGrp.playlist) ? activeGrp.playlist : (activeGrp.activeMediaId ? [activeGrp.activeMediaId] : []);
+    if (playlist.length < 2) return;
+    pushUndoState();
+    const currentIdx = Math.max(0, playlist.indexOf(activeGrp.activeMediaId || playlist[0]));
+    const nextIdx = (currentIdx + delta + playlist.length) % playlist.length;
+    activeGrp.activeMediaId = playlist[nextIdx];
+    previewSelectedMediaId = activeGrp.activeMediaId;
+    syncPrimaryGroupToComponentTopLevel(cfg);
+    await pushLivePreviewToTab(false);
+    renderAllPanels();
+  }
+
+  function ensureGroupsOnConfig(cfg) {
+    if (!cfg || typeof cfg !== "object") return [];
+    if (!Array.isArray(cfg.groups)) {
+      const hasLegacyMedia = Boolean(cfg.activeMediaId) || (Array.isArray(cfg.playlist) && cfg.playlist.length > 0);
+      if (hasLegacyMedia) {
+        const zoom = Number(cfg.mediaZoom ?? 100);
+        const role = (cfg.layerRole === "sticker" || zoom < 100) ? "sticker" : "background";
+        const legacySticky = typeof cfg.stickyPosition === "boolean"
+          ? cfg.stickyPosition
+          : (role === "background");
+        cfg.groups = [createGroupConfigFromSource({
+          ...cfg,
+          id: "grp_primary",
+          name: role === "sticker" ? "Sticker 1" : "Background",
+          layerRole: role
+        }, 0, legacySticky)];
+      } else {
+        cfg.groups = [];
+      }
+    }
+    return cfg.groups;
+  }
+
+  function getActiveGroupFromConfig(cfg, createIfMissing = false) {
+    if (!cfg || typeof cfg !== "object") return null;
+    const groups = ensureGroupsOnConfig(cfg);
+    let grp = selectedGroupId ? groups.find((g) => g && g.id === selectedGroupId) : null;
+    if (!grp && groups.length > 0) {
+      grp = groups[0];
+      selectedGroupId = grp.id;
+    }
+    if (!grp && createIfMissing) {
+      grp = createGroupConfigFromSource({ id: "grp_primary", name: "Background", layerRole: "background" }, 0, true);
+      groups.push(grp);
+      selectedGroupId = grp.id;
+    }
+    return grp;
+  }
+
+  function syncPrimaryGroupToComponentTopLevel(cfg) {
+    if (!cfg || typeof cfg !== "object") return;
+    const groups = ensureGroupsOnConfig(cfg);
+    const primary = groups.find((g) => getGroupRole(g) === "background") || groups[0];
+    if (!primary) {
+      cfg.playlist = [];
+      cfg.activeMediaId = null;
+      return;
+    }
+    const mirrorFields = [
+      "layerRole", "playlist", "activeMediaId", "rotationIntervalSec", "rotationMode", "shuffle",
+      "rotationWaitForVideoEnd", "fitMode", "mediaZoom", "mediaPositionX", "mediaPositionY",
+      "rotationDeg", "stickyPosition", "opacity", "brightness", "contrast", "saturation", "blur",
+      "videoMuted", "videoVolume", "videoPaused", "videoAudioRequestedAt", "videoLoopStartSec", "videoLoopEndSec"
+    ];
+    for (const key of mirrorFields) {
+      if (Array.isArray(primary[key])) {
+        cfg[key] = [...primary[key]];
+      } else if (primary[key] !== undefined) {
+        cfg[key] = primary[key];
+      }
+    }
+  }
+
+  function hasAnyUnmutedVideoOnSite(siteConfig, excludeCompId = null, excludeGroupId = null) {
+    if (!siteConfig || !siteConfig.components) return false;
+    const isVideoId = (mid) => allMediaItems.find((item) => item.id === mid)?.mediaType === "video";
+    for (const [cid, c] of Object.entries(siteConfig.components)) {
+      if (!c || typeof c !== "object" || c.enabled === false) continue;
+      if (Array.isArray(c.groups) && c.groups.length > 0) {
+        for (const g of c.groups) {
+          if (!g || g.enabled === false) continue;
+          if (cid === excludeCompId && g.id === excludeGroupId) continue;
+          const ids = Array.isArray(g.playlist) && g.playlist.length > 0 ? g.playlist : (g.activeMediaId ? [g.activeMediaId] : []);
+          if (g.videoMuted === false && ids.some(isVideoId)) return true;
+        }
+      } else {
+        if (cid === excludeCompId && !excludeGroupId) continue;
+        const ids = Array.isArray(c.playlist) && c.playlist.length > 0 ? c.playlist : (c.activeMediaId ? [c.activeMediaId] : []);
+        if (c.videoMuted === false && ids.some(isVideoId)) return true;
+      }
+    }
+    return false;
   }
 
   async function toggleComponentVideoAction(comp, action) {
     if (!comp) return;
     const cfg = ensureComponentInWorkingConfig(comp);
-    const playlist = Array.isArray(cfg.playlist) ? cfg.playlist : (cfg.activeMediaId ? [cfg.activeMediaId] : []);
-    const activeId = cfg.activeMediaId || playlist[0];
+    const activeGrp = getActiveGroupFromConfig(cfg, false) || cfg;
+    const playlist = Array.isArray(activeGrp.playlist) ? activeGrp.playlist : (activeGrp.activeMediaId ? [activeGrp.activeMediaId] : []);
+    const activeId = activeGrp.activeMediaId || playlist[0];
     const activeMeta = allMediaItems.find((item) => item.id === activeId);
     if (activeMeta?.mediaType !== "video") return;
     pushUndoState();
     let unmuting = false;
-    if (action === "pause") cfg.videoPaused = cfg.videoPaused !== true;
+    if (action === "pause") activeGrp.videoPaused = activeGrp.videoPaused !== true;
     else if (action === "mute") {
-      const currentlyMuted = cfg.videoMuted !== false;
-      cfg.videoMuted = !currentlyMuted;
-      unmuting = currentlyMuted && cfg.videoMuted === false;
+      const currentlyMuted = activeGrp.videoMuted !== false;
+      activeGrp.videoMuted = !currentlyMuted;
+      unmuting = currentlyMuted && activeGrp.videoMuted === false;
       if (unmuting) {
-        cfg.videoAudioRequestedAt = Date.now();
-        // Mute other components in the working config so only the newly unmuted video claims audio focus
-        if (workingSiteConfig && workingSiteConfig.components) {
-          for (const [otherId, otherCfg] of Object.entries(workingSiteConfig.components)) {
-            if (otherId !== comp.id && otherCfg && typeof otherCfg === "object") {
-              otherCfg.videoMuted = true;
-            }
-          }
-        }
+        activeGrp.videoAudioRequestedAt = Date.now();
       }
     }
+    syncPrimaryGroupToComponentTopLevel(cfg);
     const response = await pushLivePreviewToTab(false);
     if (response?.diagnostics) {
       latestDiagnostics = response.diagnostics;
@@ -1209,24 +1607,277 @@
     }
   }
 
+  function syncInspectorRoleVisibility(isSticker, hasAnyLayers, selectionChanged = false, hasExistingBackground = false) {
+    const quickLooks = document.getElementById("backgroundQuickLooksBlock");
+    const dimmerField = document.getElementById("dimmerField");
+    const fitField = document.getElementById("fitModeField");
+    const readability = document.getElementById("readabilityDetails");
+    const tintField = document.getElementById("tintColorField");
+    const stickerHint = document.getElementById("stickerRoleHint");
+    const convertBtn = document.getElementById("btnConvertLayerRole");
+    const opacityLabel = document.getElementById("labelSliderOpacity");
+    const visualHeading = document.getElementById("visualControlsHeading");
+    const placementDetails = document.getElementById("placementDetails");
+    const placementSummary = document.getElementById("placementDetailsSummary");
+
+    if (quickLooks) quickLooks.hidden = isSticker;
+    if (dimmerField) dimmerField.hidden = isSticker;
+    if (fitField) fitField.hidden = isSticker;
+    if (readability) readability.hidden = isSticker;
+    if (tintField) tintField.hidden = isSticker;
+    if (stickerHint) stickerHint.hidden = !isSticker;
+    if (convertBtn) {
+      convertBtn.hidden = !hasAnyLayers;
+      convertBtn.textContent = isSticker ? "Make background" : "Make sticker";
+      convertBtn.disabled = isSticker && hasExistingBackground;
+      convertBtn.title = isSticker
+        ? (hasExistingBackground
+          ? "This area already has a background. Edit or remove it first."
+          : "Expand to 100% and set as the full-area background")
+        : "Shrink to a floating sticker above any background";
+    }
+    if (opacityLabel) opacityLabel.textContent = isSticker ? "Sticker Opacity" : "Wallpaper Visibility";
+    if (visualHeading) visualHeading.textContent = isSticker ? "Sticker Look & Placement" : "Background Look";
+    if (placementSummary) placementSummary.textContent = isSticker ? "Size & placement" : "Size, crop & scroll";
+    if (placementDetails && selectionChanged) {
+      placementDetails.open = isSticker;
+    }
+  }
+
   function renderRightInspectorPanel() {
     const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
     if (!comp) return;
 
-    document.getElementById("inspectorAreaName").textContent = getComponentDisplayLabel(comp);
-    const suitBox = document.getElementById("inspectorSuitabilityBox");
     const suit = comp.suitability || { suitable: true, badgeText: "Suitable", reason: "" };
+    const hasMatchIssue = comp.suitability?.suitable === false || ["ambiguous", "missing", "unsupported-frame"].includes(comp.matchStatus);
+    const areaTitleEl = document.getElementById("inspectorAreaName");
+    if (areaTitleEl) {
+      const displayLabel = getComponentDisplayLabel(comp);
+      areaTitleEl.textContent = comp.id === "root_page" ? `${displayLabel} · Whole-page backdrop` : displayLabel;
+    }
+    const compatLabelEl = document.getElementById("areasCompatibilityLabel");
+    if (compatLabelEl) compatLabelEl.textContent = getComponentDisplayLabel(comp);
+    const suitBox = document.getElementById("inspectorSuitabilityBox");
     const suitBadgeText = suit.badgeText || "Suitable";
     const suitReasonText = comp.matchReason || suit.reason || "";
     document.getElementById("inspectorSuitabilityBadge").textContent = suitBadgeText;
     document.getElementById("inspectorSuitabilityReason").textContent = suitReasonText;
-    if (suitBox) suitBox.hidden = !(suitBadgeText || suitReasonText);
+    if (suitBox) suitBox.hidden = !hasMatchIssue;
 
-    const cfg = workingSiteConfig.components?.[comp.id] || getDefaultComponentConfig(comp);
+    const compCfg = workingSiteConfig.components?.[comp.id] || getDefaultComponentConfig(comp);
+    const groupsList = Array.isArray(compCfg.groups) && compCfg.groups.length > 0
+      ? normalizeGroupStackOrder(compCfg.groups)
+      : ((compCfg.activeMediaId || (Array.isArray(compCfg.playlist) && compCfg.playlist.length > 0))
+        ? [createGroupConfigFromSource({ ...compCfg, id: "grp_primary" }, 0, Number(compCfg.mediaZoom ?? 100) >= 100)]
+        : []);
+    let cfg = (selectedGroupId ? groupsList.find((g) => g && g.id === selectedGroupId) : null) || groupsList[groupsList.length - 1] || groupsList[0] || compCfg;
+    if (groupsList.length > 0 && cfg.id && selectedGroupId !== cfg.id) {
+      selectedGroupId = cfg.id;
+    }
+
+    const activeRole = groupsList.length > 0 ? getGroupRole(cfg) : "background";
+    const isSticker = groupsList.length > 0 && activeRole === "sticker";
+    const hasBgLayer = groupsList.some((g) => getGroupRole(g) === "background");
+    const bgSetBtn = document.getElementById("btnSetBackgroundLayer");
+    if (bgSetBtn) bgSetBtn.textContent = hasBgLayer ? "Edit BG" : "Set BG";
+
+    const groupsCountTag = document.getElementById("mediaGroupsCountTag");
+    if (groupsCountTag) {
+      const bgCnt = groupsList.filter((g) => getGroupRole(g) === "background").length;
+      const stCnt = groupsList.filter((g) => getGroupRole(g) === "sticker").length;
+      const parts = [];
+      if (bgCnt > 0) parts.push(`${bgCnt} BG`);
+      if (stCnt > 0) parts.push(`${stCnt} sticker${stCnt === 1 ? "" : "s"}`);
+      groupsCountTag.textContent = parts.length ? parts.join(" · ") : "0 layers";
+    }
+    const groupsContainer = document.getElementById("mediaGroupsList");
+    if (groupsContainer) {
+      groupsContainer.replaceChildren();
+      const stickerEntries = [];
+      let bgEntry = null;
+      let stickerNum = 0;
+      groupsList.forEach((grp, gIdx) => {
+        const grpRole = getGroupRole(grp);
+        if (grpRole === "background" && !bgEntry) {
+          bgEntry = { grp, gIdx, role: "background" };
+        } else {
+          stickerNum++;
+          stickerEntries.push({ grp, gIdx, role: "sticker", num: stickerNum });
+        }
+      });
+
+      const buildLayerRow = (entry, stickerPosInStickers, totalStickers) => {
+        const { grp, gIdx, role, num } = entry;
+        const gRow = document.createElement("div");
+        gRow.className = `media-group-row${grp.id === cfg.id ? " active" : ""}`;
+        gRow.addEventListener("click", (ev) => {
+          if (ev.target.closest("button")) return;
+          selectedGroupId = grp.id;
+          renderRightInspectorPanel();
+          updateMediaFramingVisual();
+        });
+
+        const rolePill = document.createElement("span");
+        rolePill.className = `layer-role-pill ${role === "background" ? "is-background" : "is-sticker"}`;
+        rolePill.textContent = role === "background" ? "BG" : "Sticker";
+
+        const gTitle = document.createElement("span");
+        gTitle.className = "media-group-title";
+        const gItems = Array.isArray(grp.playlist) ? grp.playlist : (grp.activeMediaId ? [grp.activeMediaId] : []);
+        const zoomPct = Math.round(Number(grp.mediaZoom ?? 100));
+        const fallbackTitle = role === "background" ? "Background" : `Sticker ${num}`;
+        const customName = grp.name && !/^Layer \d+$/i.test(grp.name) ? grp.name : fallbackTitle;
+        gTitle.textContent = role === "background" ? customName : `${customName} (${zoomPct}%)`;
+
+        const gMeta = document.createElement("span");
+        gMeta.className = "media-group-meta";
+        gMeta.textContent = gItems.length > 1 ? `${gItems.length} items` : (role === "background" ? `${zoomPct}%` : "");
+
+        const gActions = document.createElement("div");
+        gActions.className = "media-group-actions";
+
+        const gHasVideo = gItems.some((mid) => allMediaItems.find((m) => m.id === mid)?.mediaType === "video");
+        if (gHasVideo) {
+          const muteBtn = document.createElement("button");
+          muteBtn.type = "button";
+          muteBtn.className = "btn btn-sm";
+          const isMuted = grp.videoMuted !== false;
+          muteBtn.textContent = isMuted ? "Muted" : "Sound";
+          muteBtn.title = isMuted ? "Unmute this video layer" : "Mute this video layer";
+          muteBtn.addEventListener("click", async () => {
+            pushUndoState();
+            const liveCfg = ensureComponentInWorkingConfig(comp);
+            const liveGroups = ensureGroupsOnConfig(liveCfg);
+            const targetGrp = liveGroups.find((item) => item.id === grp.id);
+            if (!targetGrp) return;
+            targetGrp.videoMuted = !isMuted;
+            if (!targetGrp.videoMuted) targetGrp.videoAudioRequestedAt = Date.now();
+            syncPrimaryGroupToComponentTopLevel(liveCfg);
+            await pushLivePreviewToTab(false);
+            renderAllPanels();
+          });
+          gActions.appendChild(muteBtn);
+        }
+
+        if (role === "sticker") {
+          // Display is top-to-bottom (frontmost first): ↑ brings forward (+1 in array), ↓ sends backward (-1 in array).
+          if (stickerPosInStickers < totalStickers - 1) {
+            const upBtn = document.createElement("button");
+            upBtn.type = "button";
+            upBtn.className = "btn btn-sm";
+            upBtn.textContent = "↑";
+            upBtn.title = "Bring forward (on top)";
+            upBtn.addEventListener("click", async () => {
+              pushUndoState();
+              const liveCfg = ensureComponentInWorkingConfig(comp);
+              const liveGroups = normalizeGroupStackOrder(ensureGroupsOnConfig(liveCfg));
+              const curIdx = liveGroups.findIndex((item) => item.id === grp.id);
+              if (curIdx >= 0 && curIdx < liveGroups.length - 1) {
+                const [moved] = liveGroups.splice(curIdx, 1);
+                liveGroups.splice(curIdx + 1, 0, moved);
+                syncPrimaryGroupToComponentTopLevel(liveCfg);
+                await pushLivePreviewToTab(false);
+                renderAllPanels();
+              }
+            });
+            gActions.appendChild(upBtn);
+          }
+          if (stickerPosInStickers > 0) {
+            const downBtn = document.createElement("button");
+            downBtn.type = "button";
+            downBtn.className = "btn btn-sm";
+            downBtn.textContent = "↓";
+            downBtn.title = "Send backward (behind)";
+            downBtn.addEventListener("click", async () => {
+              pushUndoState();
+              const liveCfg = ensureComponentInWorkingConfig(comp);
+              const liveGroups = normalizeGroupStackOrder(ensureGroupsOnConfig(liveCfg));
+              const curIdx = liveGroups.findIndex((item) => item.id === grp.id);
+              const minStickerIdx = liveGroups.some((item) => getGroupRole(item) === "background") ? 1 : 0;
+              if (curIdx > minStickerIdx) {
+                const [moved] = liveGroups.splice(curIdx, 1);
+                liveGroups.splice(curIdx - 1, 0, moved);
+                syncPrimaryGroupToComponentTopLevel(liveCfg);
+                await pushLivePreviewToTab(false);
+                renderAllPanels();
+              }
+            });
+            gActions.appendChild(downBtn);
+          }
+        } else {
+          const bottomTag = document.createElement("span");
+          bottomTag.className = "layer-bottom-tag";
+          bottomTag.textContent = "Bottom";
+          bottomTag.title = "Background always sits behind the reading dimmer and stickers";
+          gActions.appendChild(bottomTag);
+        }
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-sm";
+        delBtn.textContent = "×";
+        delBtn.title = "Remove this layer";
+        delBtn.addEventListener("click", async () => {
+          pushUndoState();
+          const liveCfg = ensureComponentInWorkingConfig(comp);
+          const liveGroups = ensureGroupsOnConfig(liveCfg);
+          const rmIdx = liveGroups.findIndex((item) => item.id === grp.id);
+          if (rmIdx >= 0) liveGroups.splice(rmIdx, 1);
+          if (liveGroups.length === 0) {
+            delete workingSiteConfig.components[comp.id];
+            selectedGroupId = null;
+          } else {
+            selectedGroupId = liveGroups[Math.max(0, rmIdx - 1)]?.id || liveGroups[0].id;
+            syncPrimaryGroupToComponentTopLevel(liveCfg);
+          }
+          await pushLivePreviewToTab(false);
+          renderAllPanels();
+        });
+        gActions.appendChild(delBtn);
+
+        gRow.append(rolePill, gTitle, gMeta, gActions);
+        groupsContainer.appendChild(gRow);
+      };
+
+      // Render frontmost Stickers at the TOP, and pinned Background at the BOTTOM.
+      for (let s = stickerEntries.length - 1; s >= 0; s--) {
+        buildLayerRow(stickerEntries[s], s, stickerEntries.length);
+      }
+      if (bgEntry) {
+        if (stickerEntries.length > 0) {
+          const divEl = document.createElement("div");
+          divEl.className = "layer-stack-divider";
+          divEl.textContent = "Bottom background";
+          groupsContainer.appendChild(divEl);
+        }
+        buildLayerRow(bgEntry, 0, 0);
+      }
+    }
+
+    const selectionKey = `${comp.id}::${cfg.id || "none"}`;
+    const selectionChanged = selectionKey !== lastInspectorSelectionKey;
+    lastInspectorSelectionKey = selectionKey;
+    syncInspectorRoleVisibility(isSticker, groupsList.length > 0, selectionChanged, hasBgLayer);
+
+    const playlistGroupHeading = document.getElementById("playlistGroupHeading");
+    if (playlistGroupHeading) {
+      playlistGroupHeading.textContent = groupsList.length === 0
+        ? "Media"
+        : (isSticker ? "Sticker Media" : "Background Media");
+    }
+
     const playlist = Array.isArray(cfg.playlist) ? cfg.playlist : (cfg.activeMediaId ? [cfg.activeMediaId] : []);
+    const activeMediaId = cfg.activeMediaId || playlist[0] || null;
 
     document.getElementById("playlistCountTag").textContent = `${playlist.length} item${playlist.length === 1 ? "" : "s"}`;
+    const btnEditLayerMedia = document.getElementById("btnEditActiveLayerMedia");
+    const btnPrevItem = document.getElementById("btnPlaylistPrev");
+    const btnNextItem = document.getElementById("btnPlaylistNext");
+    if (btnEditLayerMedia) btnEditLayerMedia.hidden = groupsList.length === 0;
+    if (btnPrevItem) btnPrevItem.hidden = playlist.length < 2;
+    if (btnNextItem) btnNextItem.hidden = playlist.length < 2;
 
+    releaseStudioUrlSet(playlistThumbUrls);
     const playlistContainer = document.getElementById("assignedPlaylistContainer");
     playlistContainer.replaceChildren();
 
@@ -1235,41 +1886,159 @@
       emptyWrap.className = "playlist-empty-cta";
       const emptyP = document.createElement("p");
       emptyP.className = "playlist-empty-note";
-      emptyP.textContent = `No wallpaper on ${comp.label} yet.`;
+      emptyP.textContent = `No background or stickers on ${comp.label} yet.`;
       const chooseBtn = document.createElement("button");
       chooseBtn.type = "button";
       chooseBtn.className = "btn btn-primary btn-sm btn-block";
-      chooseBtn.textContent = "+ Choose Wallpaper";
-      chooseBtn.addEventListener("click", () => openEditorMediaPicker());
+      chooseBtn.textContent = isSticker ? "+ Choose Sticker Media" : "+ Choose Background";
+      chooseBtn.addEventListener("click", () => openLayerPickerForRole(isSticker ? "sticker" : "background"));
       emptyWrap.append(emptyP, chooseBtn);
       playlistContainer.appendChild(emptyWrap);
     } else {
       playlist.forEach((mediaId, idx) => {
         const meta = allMediaItems.find((m) => m.id === mediaId);
+        const isCurrentActive = mediaId === activeMediaId;
         const row = document.createElement("div");
-        row.className = "playlist-row";
+        row.className = `playlist-row${isCurrentActive ? " is-active" : ""}`;
+        row.title = isCurrentActive ? "Currently showing on website" : "Click to show this item now";
+        row.addEventListener("click", async (ev) => {
+          if (ev.target.closest("button")) return;
+          if (isCurrentActive) return;
+          pushUndoState();
+          const targetCompCfg = ensureComponentInWorkingConfig(comp);
+          const targetGrp = getActiveGroupFromConfig(targetCompCfg, true);
+          targetGrp.activeMediaId = mediaId;
+          previewSelectedMediaId = mediaId;
+          syncPrimaryGroupToComponentTopLevel(targetCompCfg);
+          await pushLivePreviewToTab(false);
+          renderAllPanels();
+        });
 
+        let thumbEl;
+        if (meta?.mediaType === "preset" && meta.gradient) {
+          thumbEl = document.createElement("div");
+          thumbEl.className = "playlist-thumb";
+          thumbEl.style.background = meta.gradient;
+        } else {
+          thumbEl = document.createElement("img");
+          thumbEl.className = "playlist-thumb";
+          thumbEl.alt = "";
+          if (typeof ChameleonStorageService !== "undefined") {
+            ChameleonStorageService.getMediaRecordWithBlob(mediaId).then((rec) => {
+              if (!rec?.blob || !thumbEl.isConnected) return;
+              if (rec.mediaType === "video") {
+                const vThumb = document.createElement("video");
+                vThumb.className = "playlist-thumb";
+                const u = URL.createObjectURL(rec.blob);
+                studioObjectUrls.add(u);
+                playlistThumbUrls.add(u);
+                vThumb.src = u;
+                vThumb.muted = true;
+                vThumb.preload = "metadata";
+                thumbEl.replaceWith(vThumb);
+              } else {
+                const u = URL.createObjectURL(rec.blob);
+                studioObjectUrls.add(u);
+                playlistThumbUrls.add(u);
+                thumbEl.src = u;
+              }
+            }).catch(() => {});
+          }
+        }
+
+        const mainSpan = document.createElement("div");
+        mainSpan.className = "playlist-row-main";
         const labelSpan = document.createElement("span");
+        labelSpan.className = "playlist-row-label";
         labelSpan.textContent = `${idx + 1}. ${meta ? meta.name : `Missing (${mediaId.slice(0, 10)})`}`;
+        mainSpan.appendChild(labelSpan);
+
+        if (playlist.length > 1 && isCurrentActive) {
+          const activePill = document.createElement("span");
+          activePill.className = "playlist-active-pill";
+          activePill.textContent = "Showing";
+          mainSpan.appendChild(activePill);
+        }
+
+        const actionsDiv = document.createElement("div");
+        actionsDiv.className = "playlist-row-actions";
+
+        if (playlist.length > 1 && idx > 0) {
+          const moveUpBtn = document.createElement("button");
+          moveUpBtn.type = "button";
+          moveUpBtn.className = "btn btn-sm";
+          moveUpBtn.textContent = "↑";
+          moveUpBtn.title = "Move earlier in playlist";
+          moveUpBtn.addEventListener("click", async () => {
+            pushUndoState();
+            const targetCompCfg = ensureComponentInWorkingConfig(comp);
+            const targetGrp = getActiveGroupFromConfig(targetCompCfg, true);
+            if (idx > 0 && idx < targetGrp.playlist.length) {
+              const [moved] = targetGrp.playlist.splice(idx, 1);
+              targetGrp.playlist.splice(idx - 1, 0, moved);
+              syncPrimaryGroupToComponentTopLevel(targetCompCfg);
+              await pushLivePreviewToTab(false);
+              renderAllPanels();
+            }
+          });
+          actionsDiv.appendChild(moveUpBtn);
+        }
+
+        if (playlist.length > 1 && idx < playlist.length - 1) {
+          const moveDownBtn = document.createElement("button");
+          moveDownBtn.type = "button";
+          moveDownBtn.className = "btn btn-sm";
+          moveDownBtn.textContent = "↓";
+          moveDownBtn.title = "Move later in playlist";
+          moveDownBtn.addEventListener("click", async () => {
+            pushUndoState();
+            const targetCompCfg = ensureComponentInWorkingConfig(comp);
+            const targetGrp = getActiveGroupFromConfig(targetCompCfg, true);
+            if (idx >= 0 && idx < targetGrp.playlist.length - 1) {
+              const [moved] = targetGrp.playlist.splice(idx, 1);
+              targetGrp.playlist.splice(idx + 1, 0, moved);
+              syncPrimaryGroupToComponentTopLevel(targetCompCfg);
+              await pushLivePreviewToTab(false);
+              renderAllPanels();
+            }
+          });
+          actionsDiv.appendChild(moveDownBtn);
+        }
 
         const removeBtn = document.createElement("button");
         removeBtn.type = "button";
         removeBtn.className = "btn btn-sm";
         removeBtn.setAttribute("aria-label", "Remove from playlist");
-        removeBtn.textContent = "Remove";
+        removeBtn.title = "Remove from this layer";
+        removeBtn.textContent = playlist.length > 1 ? "×" : "Remove";
         removeBtn.addEventListener("click", () => {
           pushUndoState();
-          const targetCfg = ensureComponentInWorkingConfig(comp);
-          targetCfg.playlist.splice(idx, 1);
-          targetCfg.activeMediaId = targetCfg.playlist[0] || null;
-          if (targetCfg.playlist.length === 0) {
-            delete workingSiteConfig.components[comp.id];
+          const targetCompCfg = ensureComponentInWorkingConfig(comp);
+          const targetGrp = getActiveGroupFromConfig(targetCompCfg, true);
+          targetGrp.playlist.splice(idx, 1);
+          if (!targetGrp.playlist.includes(targetGrp.activeMediaId)) {
+            targetGrp.activeMediaId = targetGrp.playlist[0] || null;
+          }
+          if (targetGrp.playlist.length === 0) {
+            const groups = ensureGroupsOnConfig(targetCompCfg);
+            const gIdx = groups.findIndex((g) => g.id === targetGrp.id);
+            if (gIdx >= 0) groups.splice(gIdx, 1);
+            if (groups.length === 0) {
+              delete workingSiteConfig.components[comp.id];
+              selectedGroupId = null;
+            } else {
+              selectedGroupId = groups[0].id;
+              syncPrimaryGroupToComponentTopLevel(targetCompCfg);
+            }
+          } else {
+            syncPrimaryGroupToComponentTopLevel(targetCompCfg);
           }
           pushLivePreviewToTab(false);
           renderAllPanels();
         });
+        actionsDiv.appendChild(removeBtn);
 
-        row.append(labelSpan, removeBtn);
+        row.append(thumbEl, mainSpan, actionsDiv);
         playlistContainer.appendChild(row);
       });
     }
@@ -1283,6 +2052,8 @@
     const builtInIntervals = new Set([0, 15, 60, 300, 1800, -1]);
     const isCustomInterval = cfg.rotationMode === "custom" || !builtInIntervals.has(rotationSeconds);
     if (rotationSelect) rotationSelect.value = isCustomInterval ? "custom" : String(rotationSeconds);
+    const manualHint = document.getElementById("playlistManualHint");
+    if (manualHint) manualHint.hidden = !(playlist.length >= 2 && rotationSeconds === 0);
     const customControls = document.getElementById("customRotationControls");
     if (customControls) customControls.hidden = !isCustomInterval;
     const nonNegativeSeconds = Math.max(0, rotationSeconds);
@@ -1295,6 +2066,10 @@
     document.getElementById("chkShufflePlaylist").checked = Boolean(cfg.shuffle);
 
     const hasAssignedVideo = playlist.some((mediaId) => allMediaItems.find((item) => item.id === mediaId)?.mediaType === "video");
+    const waitField = document.getElementById("waitForVideoEndField");
+    const waitHelp = document.getElementById("waitForVideoEndHelp");
+    if (waitField) waitField.hidden = !hasAssignedVideo;
+    if (waitHelp) waitHelp.hidden = !hasAssignedVideo;
     const activeMetaForVideo = allMediaItems.find((item) => item.id === (cfg.activeMediaId || playlist[0]));
     const isActiveVideo = activeMetaForVideo?.mediaType === "video";
     const videoControls = document.getElementById("videoPlaybackGroup");
@@ -1324,7 +2099,6 @@
     }
     const waitToggle = document.getElementById("chkWaitForVideoEnd");
     if (waitToggle) { waitToggle.checked = cfg.rotationWaitForVideoEnd === true; waitToggle.disabled = !hasAssignedVideo || playlist.length < 2 || rotationSeconds <= 0; }
-    const waitHelp = document.getElementById("waitForVideoEndHelp");
     if (waitHelp) waitHelp.textContent = isActiveVideo
       ? "The interval is the minimum time before a switch. If this clip is still playing when the interval expires, the next item waits until it ends."
       : "Applies when the active playlist item is a video. Images continue to rotate on the selected interval.";
@@ -1345,19 +2119,42 @@
     document.getElementById("valSaturation").textContent = `${cfg.saturation ?? 100}%`;
     document.getElementById("sliderBlur").value = cfg.blur ?? 0;
     document.getElementById("valBlur").textContent = `${cfg.blur ?? 0} px`;
-    document.getElementById("sliderDimmer").value = cfg.tintOpacity ?? 20;
-    document.getElementById("valDimmer").textContent = `${cfg.tintOpacity ?? 20}%`;
+    document.getElementById("sliderDimmer").value = compCfg.tintOpacity ?? 20;
+    document.getElementById("valDimmer").textContent = `${compCfg.tintOpacity ?? 20}%`;
     const backdropSlider = document.getElementById("sliderBackdropBlur");
     const backdropVal = document.getElementById("valBackdropBlur");
-    if (backdropSlider) backdropSlider.value = String(cfg.backdropBlurPx ?? 0);
-    if (backdropVal) backdropVal.textContent = `${cfg.backdropBlurPx ?? 0} px`;
+    if (backdropSlider) backdropSlider.value = String(compCfg.backdropBlurPx ?? 0);
+    if (backdropVal) backdropVal.textContent = `${compCfg.backdropBlurPx ?? 0} px`;
     const textContrastSelect = document.getElementById("selectTextContrastMode");
-    if (textContrastSelect) textContrastSelect.value = cfg.textContrastMode || "none";
+    if (textContrastSelect) textContrastSelect.value = compCfg.textContrastMode || "none";
 
     document.getElementById("selectSiteMatchScope").value = workingSiteConfig.matchScope || "origin";
-    document.getElementById("inputTintColor").value = cfg.tintColor || "#0f172a";
-    document.getElementById("selectRenderMode").value = cfg.renderModeOverride || "";
-    document.getElementById("chkSoftenWrappers").checked = cfg.softenOpaqueWrappers !== false;
+    document.getElementById("inputTintColor").value = compCfg.tintColor || "#0f172a";
+    document.getElementById("selectRenderMode").value = compCfg.renderModeOverride || "";
+    document.getElementById("chkSoftenWrappers").checked = compCfg.softenOpaqueWrappers !== false;
+
+    const zoomVal = Math.max(0, Math.min(300, Number(cfg.mediaZoom ?? 100)));
+    const posXVal = Math.max(0, Math.min(100, Number(cfg.mediaPositionX ?? 50)));
+    const posYVal = Math.max(0, Math.min(100, Number(cfg.mediaPositionY ?? 50)));
+    const rotVal = Math.max(-180, Math.min(180, Number(cfg.rotationDeg ?? 0)));
+    const inspZoom = document.getElementById("sliderInspectorZoom");
+    if (inspZoom) inspZoom.value = String(zoomVal);
+    const inspZoomVal = document.getElementById("valInspectorZoom");
+    if (inspZoomVal) inspZoomVal.textContent = `${zoomVal}%`;
+    const inspX = document.getElementById("sliderInspectorPosX");
+    if (inspX) inspX.value = String(posXVal);
+    const inspXVal = document.getElementById("valInspectorPosX");
+    if (inspXVal) inspXVal.textContent = `${posXVal}%`;
+    const inspY = document.getElementById("sliderInspectorPosY");
+    if (inspY) inspY.value = String(posYVal);
+    const inspYVal = document.getElementById("valInspectorPosY");
+    if (inspYVal) inspYVal.textContent = `${posYVal}%`;
+    const inspRot = document.getElementById("sliderInspectorRotation");
+    if (inspRot) inspRot.value = String(rotVal);
+    const inspRotVal = document.getElementById("valInspectorRotation");
+    if (inspRotVal) inspRotVal.textContent = `${rotVal}°`;
+    const chkSticky = document.getElementById("chkMediaStickyPosition");
+    if (chkSticky) chkSticky.checked = Boolean(cfg.stickyPosition);
 
     const currentFit = cfg.fitMode || "cover";
     document.querySelectorAll(".seg-btn").forEach((btn) => {
@@ -1408,6 +2205,9 @@
       try {
         mediaItems = await ChameleonStorageService.listMediaMetadata({ includePresets: true, query, mediaType, sortBy });
         storageStats = await ChameleonStorageService.getStorageUsageStats();
+        if (libraryViewActive && typeof ChameleonStorageService.getMediaUsageReferences === "function") {
+          latestMediaUsageReferences = await ChameleonStorageService.getMediaUsageReferences();
+        }
       } catch (err) {
         if (renderRevision === mediaRenderRevision) showAlert(`Could not load media library: ${err?.message || err}`, true);
         return;
@@ -1428,13 +2228,17 @@
     if (settingsBytes) settingsBytes.textContent = storageStats.formattedTotal || "0 B";
 
     const currentCompCfg = workingSiteConfig.components?.[selectedCompId];
-    const activePlaylist = currentCompCfg?.playlist || (currentCompCfg?.activeMediaId ? [currentCompCfg.activeMediaId] : []);
+    const assignedOnCurrentArea = new Set(
+      currentCompCfg && typeof ChameleonStorageService?.getPreviewMediaIds === "function"
+        ? ChameleonStorageService.getPreviewMediaIds(currentCompCfg)
+        : (currentCompCfg?.playlist || (currentCompCfg?.activeMediaId ? [currentCompCfg.activeMediaId] : []))
+    );
     const nextUrls = new Set();
     const fragment = document.createDocumentFragment();
 
     try {
       for (const item of mediaItems) {
-        const pickerSelected = editorPickerOpen ? pickerSelectedMediaIds.has(item.id) : activePlaylist.includes(item.id);
+        const pickerSelected = editorPickerOpen ? pickerSelectedMediaIds.has(item.id) : assignedOnCurrentArea.has(item.id);
         const card = await createMediaCardElement(item, pickerSelected, nextUrls, editorPickerOpen);
         if (renderRevision !== mediaRenderRevision) {
           releaseStudioUrlSet(nextUrls);
@@ -1531,6 +2335,17 @@
     subDiv.className = "media-card-sub";
     subDiv.textContent = (dimsPart + durPart + sizePart).replace(/^ • /, "") || "Built-in";
 
+    const usageEntry = !pickerMode ? latestMediaUsageReferences?.[item.id] : null;
+    const usageCount = Number(usageEntry?.count || 0);
+    let usageTag = null;
+    if (!pickerMode && (isAssigned || usageCount > 0)) {
+      usageTag = document.createElement("span");
+      usageTag.className = "media-usage-tag";
+      if (isAssigned && usageCount > 1) usageTag.textContent = `On this area · ${usageCount} sites`;
+      else if (isAssigned) usageTag.textContent = "On this area";
+      else usageTag.textContent = `Used on ${usageCount} site${usageCount === 1 ? "" : "s"}`;
+    }
+
     const actionsDiv = document.createElement("div");
     actionsDiv.className = "media-card-actions";
 
@@ -1597,7 +2412,8 @@
       actionsDiv.appendChild(delBtn);
     }
 
-    bodyDiv.append(titleDiv, subDiv, actionsDiv);
+    if (usageTag) bodyDiv.append(titleDiv, subDiv, usageTag, actionsDiv);
+    else bodyDiv.append(titleDiv, subDiv, actionsDiv);
     card.append(thumbWrap, bodyDiv);
 
     card.addEventListener("dragstart", (e) => {
@@ -1654,6 +2470,9 @@
   }
 
   function selectComponentArea(compId, source = "map") {
+    if (selectedCompId !== compId) {
+      selectedGroupId = null;
+    }
     selectedCompId = compId;
     const selectedCategory = detectedComponents.find((comp) => comp.id === compId)?.category || "Content Region";
     areaGroupOpenStates.set(selectedCategory, true);
@@ -1699,12 +2518,29 @@
     pushUndoState();
     selectedCompId = comp.id;
     const cfg = ensureComponentInWorkingConfig(comp);
-    if (!Array.isArray(cfg.playlist)) cfg.playlist = [];
-    if (!cfg.playlist.includes(mediaId)) {
-      cfg.playlist.push(mediaId);
+    const groups = ensureGroupsOnConfig(cfg);
+    let targetGrp = (selectedGroupId ? groups.find((g) => g && g.id === selectedGroupId) : null) ||
+      groups.find((g) => getGroupRole(g) === "background") ||
+      groups[0];
+    if (!targetGrp) {
+      targetGrp = createGroupConfigFromSource({
+        name: "Background",
+        layerRole: "background",
+        mediaZoom: 100,
+        opacity: 85,
+        stickyPosition: true
+      }, 0, true);
+      groups.unshift(targetGrp);
     }
-    cfg.activeMediaId = mediaId;
+    selectedGroupId = targetGrp.id;
+    if (!Array.isArray(targetGrp.playlist)) targetGrp.playlist = [];
+    if (!targetGrp.playlist.includes(mediaId)) {
+      targetGrp.playlist.push(mediaId);
+    }
+    targetGrp.activeMediaId = mediaId;
+    targetGrp.enabled = true;
     cfg.enabled = true;
+    syncPrimaryGroupToComponentTopLevel(cfg);
     pushLivePreviewToTab(false);
     renderAllPanels();
   }
@@ -1927,18 +2763,94 @@
     }
   }
 
-  function openEditorMediaPicker() {
+  function pruneEmptyGroupsOnSelectedArea() {
+    const compCfg = workingSiteConfig.components?.[selectedCompId];
+    if (!compCfg || !Array.isArray(compCfg.groups)) return;
+    compCfg.groups = compCfg.groups.filter((g) => g && ((Array.isArray(g.playlist) && g.playlist.length > 0) || Boolean(g.activeMediaId)));
+    if (compCfg.groups.length === 0) {
+      delete workingSiteConfig.components[selectedCompId];
+      selectedGroupId = null;
+    } else {
+      if (!compCfg.groups.some((g) => g.id === selectedGroupId)) {
+        selectedGroupId = compCfg.groups[0].id;
+      }
+      syncPrimaryGroupToComponentTopLevel(compCfg);
+    }
+  }
+
+  function openLayerPickerForRole(role = null) {
+    const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
+    if (!comp) return;
+    prePickerWorkingSnapshot = deepClone(workingSiteConfig);
+    const targetRole = role === "sticker" ? "sticker" : "background";
+    if (targetRole === "sticker") {
+      const cfg = ensureComponentInWorkingConfig(comp);
+      const groups = ensureGroupsOnConfig(cfg);
+      const stickerCount = groups.filter((g) => getGroupRole(g) === "sticker").length;
+      const newGrp = createGroupConfigFromSource({
+        name: `Sticker ${stickerCount + 1}`,
+        layerRole: "sticker",
+        mediaZoom: 35,
+        mediaPositionX: 50,
+        mediaPositionY: 50,
+        rotationDeg: 0,
+        opacity: 100,
+        stickyPosition: false,
+        videoMuted: true
+      }, groups.length, false);
+      groups.push(newGrp);
+      selectedGroupId = newGrp.id;
+      syncPrimaryGroupToComponentTopLevel(cfg);
+      renderRightInspectorPanel();
+    } else {
+      const cfg = ensureComponentInWorkingConfig(comp);
+      const groups = ensureGroupsOnConfig(cfg);
+      let bgGrp = groups.find((g) => getGroupRole(g) === "background");
+      if (!bgGrp) {
+        bgGrp = createGroupConfigFromSource({
+          name: "Background",
+          layerRole: "background",
+          mediaZoom: 100,
+          mediaPositionX: 50,
+          mediaPositionY: 50,
+          rotationDeg: 0,
+          opacity: 85,
+          stickyPosition: true,
+          videoMuted: true
+        }, 0, true);
+        groups.unshift(bgGrp);
+        syncPrimaryGroupToComponentTopLevel(cfg);
+      }
+      selectedGroupId = bgGrp.id;
+      renderRightInspectorPanel();
+    }
+    openEditorMediaPicker(targetRole);
+  }
+
+  function openEditorMediaPicker(explicitRole = null) {
     const dialog = document.getElementById("editorMediaPickerDialog");
     if (!dialog) return;
-    const cfg = workingSiteConfig.components?.[selectedCompId] || {};
-    const existingPlaylist = Array.isArray(cfg.playlist) && cfg.playlist.length
-      ? cfg.playlist
-      : (cfg.activeMediaId ? [cfg.activeMediaId] : []);
+    const compCfg = workingSiteConfig.components?.[selectedCompId] || {};
+    const activeGrp = getActiveGroupFromConfig(compCfg, false) || compCfg;
+    pickerContextRole = explicitRole === "sticker" || explicitRole === "background"
+      ? explicitRole
+      : getGroupRole(activeGrp);
+    const existingPlaylist = Array.isArray(activeGrp?.playlist) && activeGrp.playlist.length
+      ? activeGrp.playlist
+      : (activeGrp?.activeMediaId ? [activeGrp.activeMediaId] : []);
     pickerSelectedMediaIds = new Set(existingPlaylist);
     // Default to multi-select so users can build a playlist with one click per item.
     pickerAssignmentMode = "playlist";
     const modeSelect = document.getElementById("pickerAssignmentMode");
     if (modeSelect) modeSelect.value = pickerAssignmentMode;
+    const pickerHeading = document.getElementById("editorMediaPickerHeading");
+    if (pickerHeading) {
+      pickerHeading.textContent = pickerContextRole === "sticker" ? "Choose a sticker" : "Choose a background";
+    }
+    const pickerSearch = document.getElementById("mediaSearchInput");
+    if (pickerSearch) {
+      pickerSearch.placeholder = pickerContextRole === "sticker" ? "Search stickers…" : "Search backgrounds…";
+    }
     syncPickerSelectionUI();
     try {
       if (typeof dialog.showModal === "function") dialog.showModal();
@@ -1954,13 +2866,25 @@
 
   function syncPickerSelectionUI() {
     const grid = document.getElementById("studioMediaGrid");
-    const count = pickerSelectedMediaIds.size;
+    const orderedIds = Array.from(pickerSelectedMediaIds);
+    const count = orderedIds.length;
     if (grid) {
       grid.dataset.assignmentMode = pickerAssignmentMode;
       grid.querySelectorAll(".media-item-card[data-media-id]").forEach((card) => {
-        const selected = pickerSelectedMediaIds.has(card.dataset.mediaId);
+        const idx = orderedIds.indexOf(card.dataset.mediaId);
+        const selected = idx >= 0;
         card.classList.toggle("picker-selected", selected);
         card.setAttribute("aria-selected", String(selected));
+        const thumbWrap = card.querySelector(".media-thumb-wrap");
+        const existingBadge = thumbWrap?.querySelector(".picker-order-badge");
+        if (selected && pickerAssignmentMode === "playlist" && count > 1) {
+          const badge = existingBadge || document.createElement("span");
+          badge.className = "picker-order-badge";
+          badge.textContent = String(idx + 1);
+          if (!existingBadge && thumbWrap) thumbWrap.appendChild(badge);
+        } else if (existingBadge) {
+          existingBadge.remove();
+        }
         const button = card.querySelector(".btn-picker-select");
         if (button) {
           button.textContent = selected ? "Selected ✓" : "Select";
@@ -1969,13 +2893,21 @@
       });
     }
     const countEl = document.getElementById("pickerSelectionCount");
+    const clearBtn = document.getElementById("btnClearPickerSelection");
     const helpEl = document.getElementById("pickerSelectionHelp");
     const confirmBtn = document.getElementById("btnConfirmEditorMediaPicker");
+    const roleLabel = pickerContextRole === "sticker" ? "sticker" : "background";
     if (countEl) countEl.textContent = `${count} selected`;
+    if (clearBtn) clearBtn.hidden = count === 0;
     if (helpEl) helpEl.textContent = pickerAssignmentMode === "playlist"
-      ? (count > 1 ? "These will become the component's playlist." : "Select multiple items to create a playlist.")
-      : "Choose one background. Selecting another replaces the current selection.";
-    if (confirmBtn) confirmBtn.disabled = count === 0 || (pickerAssignmentMode === "single" && count !== 1);
+      ? (count > 1 ? `These ${count} items will cycle on this ${roleLabel}.` : `Select 1 item, or multiple to cycle on this ${roleLabel}.`)
+      : `Choose one ${roleLabel}. Selecting another replaces the current selection.`;
+    if (confirmBtn) {
+      confirmBtn.textContent = count > 1
+        ? `Apply (${count})`
+        : (pickerContextRole === "sticker" ? "Apply sticker" : "Apply background");
+      confirmBtn.disabled = count === 0 || (pickerAssignmentMode === "single" && count !== 1);
+    }
   }
 
   function togglePickerMediaSelection(mediaId) {
@@ -2012,19 +2944,35 @@
     const chosenIds = Array.from(pickerSelectedMediaIds).filter((id) => availableIds.has(id));
     if (!chosenIds.length || (pickerAssignmentMode === "single" && chosenIds.length !== 1)) return;
 
-    pushUndoState();
+    pushUndoState(prePickerWorkingSnapshot || workingSiteConfig);
+    prePickerWorkingSnapshot = null;
     selectedCompId = comp.id;
     const cfg = ensureComponentInWorkingConfig(comp);
+    const activeGrp = getActiveGroupFromConfig(cfg, true);
     const chosenUnique = [...new Set(chosenIds)];
-    cfg.playlist = chosenUnique;
-    cfg.activeMediaId = chosenUnique.includes(cfg.activeMediaId) ? cfg.activeMediaId : chosenUnique[0];
+    const hadVideoPreviously = (Array.isArray(activeGrp.playlist) ? activeGrp.playlist : [])
+      .some((id) => allMediaItems.find((item) => item.id === id)?.mediaType === "video");
+    const hasVideoNow = chosenUnique.some((id) => allMediaItems.find((item) => item.id === id)?.mediaType === "video");
+    activeGrp.playlist = chosenUnique;
+    activeGrp.activeMediaId = chosenUnique.includes(activeGrp.activeMediaId) ? activeGrp.activeMediaId : chosenUnique[0];
+    activeGrp.enabled = true;
     cfg.enabled = true;
     if (pickerAssignmentMode === "single") {
-      cfg.rotationIntervalSec = 0;
-      cfg.shuffle = false;
-    } else if (chosenUnique.length > 1 && Number(cfg.rotationIntervalSec || 0) === 0) {
-      cfg.rotationIntervalSec = 15;
+      activeGrp.rotationIntervalSec = 0;
+      activeGrp.shuffle = false;
+    } else if (chosenUnique.length > 1 && Number(activeGrp.rotationIntervalSec || 0) === 0) {
+      activeGrp.rotationIntervalSec = 15;
     }
+    if (hasVideoNow && !hadVideoPreviously) {
+      const otherUnmuted = hasAnyUnmutedVideoOnSite(workingSiteConfig, comp.id, activeGrp.id);
+      if (!otherUnmuted) {
+        activeGrp.videoMuted = false;
+        activeGrp.videoAudioRequestedAt = Date.now();
+      } else {
+        activeGrp.videoMuted = true;
+      }
+    }
+    syncPrimaryGroupToComponentTopLevel(cfg);
     await pushLivePreviewToTab(false);
     renderAllPanels();
     closeEditorMediaPicker();
@@ -2033,6 +2981,10 @@
   function closeEditorMediaPicker() {
     const dialog = document.getElementById("editorMediaPickerDialog");
     pickerSelectedMediaIds.clear();
+    pickerContextRole = null;
+    prePickerWorkingSnapshot = null;
+    pruneEmptyGroupsOnSelectedArea();
+    renderAllPanels();
     if (!dialog) return;
     try {
       if (typeof dialog.close === "function" && dialog.open) {
@@ -2081,11 +3033,15 @@
     if (supportShortcut) supportShortcut.hidden = currentView === "editor";
     // Draft actions only belong to the editor. Keeping them visible on Settings or
     // Media Library made those screens look like a continuation of the editor.
+    const isEditorOrPreview = currentView === "editor" || currentView === "preview";
     document.querySelectorAll("[data-editor-only=\"true\"]").forEach((el) => {
       const isDraftAction = el.id === "btnStudioDiscard" || el.id === "btnStudioSave";
-      el.hidden = currentView !== "editor" || (isDraftAction && studioAutoSaveEnabled);
+      const isHistoryOrSave = ["btnStudioUndo", "btnStudioRedo", "chkStudioAutoSave", "draftStatusPill"].includes(el.id) ||
+        Boolean(el.closest?.(".history-nav-group")) || el.classList.contains("history-nav-group") || el.classList.contains("autosave-pill");
+      const showHere = isHistoryOrSave || isDraftAction ? isEditorOrPreview : currentView === "editor";
+      el.hidden = !showHere || (isDraftAction && studioAutoSaveEnabled);
     });
-    if (currentView === "editor") updateTopbarDraftControls();
+    if (isEditorOrPreview) updateTopbarDraftControls();
     document.title = currentView === "library"
       ? "ChameleonBG — Media Library"
       : currentView === "preview"
@@ -2107,6 +3063,10 @@
       capturePreviewSnapshot({ forceRefresh: false });
     }
     if (studioReady && (currentView === "library" || (previousView === "library" && nextView !== "library"))) {
+      if (currentView === "library" && previousView !== "library") {
+        libraryPrefsBannerDismissedForVisit = false;
+        syncLibraryPrefsBannerVisibility();
+      }
       renderMediaLibraryGrids();
     }
     if (currentView === "dom3d" && studioReady) {
@@ -3064,13 +4024,26 @@
       openEditorMediaPicker();
     });
     document.getElementById("btnRefreshPreviewSnapshot")?.addEventListener("click", () => capturePreviewSnapshot({ forceRefresh: true }));
+    document.getElementById("previewLayerSelect")?.addEventListener("change", (event) => {
+      selectedGroupId = event.target.value || null;
+      previewSelectedMediaId = null;
+      renderMediaFramingPreview();
+      renderRightInspectorPanel();
+    });
     document.getElementById("previewMediaSelect")?.addEventListener("change", (event) => {
       previewSelectedMediaId = event.target.value || null;
       renderMediaFramingPreview();
     });
     document.getElementById("previewModeSelect")?.addEventListener("change", renderMediaFramingPreview);
-    for (const [id, property] of [["sliderMediaZoom", "mediaZoom"], ["sliderMediaPositionX", "mediaPositionX"], ["sliderMediaPositionY", "mediaPositionY"]]) {
+    for (const [id, property] of [
+      ["sliderMediaZoom", "mediaZoom"],
+      ["sliderMediaPositionX", "mediaPositionX"],
+      ["sliderMediaPositionY", "mediaPositionY"],
+      ["sliderMediaRotation", "rotationDeg"],
+      ["sliderPreviewOpacity", "opacity"]
+    ]) {
       const slider = document.getElementById(id);
+      if (!slider) continue;
       slider.addEventListener("pointerdown", () => pushUndoState());
       slider.addEventListener("keydown", (event) => {
         if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) pushUndoState();
@@ -3078,10 +4051,83 @@
       slider.addEventListener("input", () => {
         const comp = detectedComponents.find((item) => item.id === selectedCompId) || detectedComponents[0];
         if (!comp) return;
-        ensureComponentInWorkingConfig(comp)[property] = Number(slider.value);
+        const cfg = ensureComponentInWorkingConfig(comp);
+        const activeGrp = getActiveGroupFromConfig(cfg, true);
+        const nextVal = Number(slider.value);
+        activeGrp[property] = nextVal;
+        syncPrimaryGroupToComponentTopLevel(cfg);
         updateMediaFramingVisual();
         pushLivePreviewToTab(false);
       });
+    }
+    document.getElementById("btnPreviewMediaPrev")?.addEventListener("click", () => cycleActiveLayerPlaylist(-1));
+    document.getElementById("btnPreviewMediaNext")?.addEventListener("click", () => cycleActiveLayerPlaylist(1));
+
+    document.getElementById("chkPreviewStickyPosition")?.addEventListener("change", (event) => {
+      const comp = detectedComponents.find((item) => item.id === selectedCompId) || detectedComponents[0];
+      if (!comp) return;
+      pushUndoState();
+      const cfg = ensureComponentInWorkingConfig(comp);
+      const activeGrp = getActiveGroupFromConfig(cfg, true);
+      activeGrp.stickyPosition = Boolean(event.target.checked);
+      syncPrimaryGroupToComponentTopLevel(cfg);
+      updateMediaFramingVisual();
+      pushLivePreviewToTab(false);
+    });
+
+    const previewTargetRegion = document.getElementById("previewTargetRegion");
+    if (previewTargetRegion) {
+      let dragState = null;
+      previewTargetRegion.addEventListener("pointerdown", (event) => {
+        if (!previewTargetRegion.classList.contains("is-draggable")) return;
+        const hitLayer = event.target?.closest?.(".preview-layer-item[data-group-id]");
+        if (hitLayer?.dataset.groupId && hitLayer.dataset.groupId !== selectedGroupId) {
+          selectedGroupId = hitLayer.dataset.groupId;
+          previewSelectedMediaId = null;
+          syncPreviewLayerSelector(ChameleonStorageService.getComponentGroups(workingSiteConfig.components?.[selectedCompId] || {}));
+          updatePreviewMediaChoices();
+          updateMediaFramingVisual();
+          renderRightInspectorPanel();
+        }
+        const rect = previewTargetRegion.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return;
+        const comp = detectedComponents.find((item) => item.id === selectedCompId) || detectedComponents[0];
+        if (!comp) return;
+        pushUndoState();
+        const cfg = ensureComponentInWorkingConfig(comp);
+        const activeGrp = getActiveGroupFromConfig(cfg, true);
+        dragState = {
+          pointerId: event.pointerId,
+          startClientX: event.clientX,
+          startClientY: event.clientY,
+          startX: Number(activeGrp.mediaPositionX ?? 50),
+          startY: Number(activeGrp.mediaPositionY ?? 50),
+          width: rect.width,
+          height: rect.height
+        };
+        try { previewTargetRegion.setPointerCapture(event.pointerId); } catch (_) {}
+      });
+      previewTargetRegion.addEventListener("pointermove", (event) => {
+        if (!dragState || event.pointerId !== dragState.pointerId) return;
+        const comp = detectedComponents.find((item) => item.id === selectedCompId) || detectedComponents[0];
+        if (!comp) return;
+        const dxPct = ((event.clientX - dragState.startClientX) / dragState.width) * 100;
+        const dyPct = ((event.clientY - dragState.startClientY) / dragState.height) * 100;
+        const cfg = ensureComponentInWorkingConfig(comp);
+        const activeGrp = getActiveGroupFromConfig(cfg, true);
+        activeGrp.mediaPositionX = Math.round(Math.max(0, Math.min(100, dragState.startX + dxPct)));
+        activeGrp.mediaPositionY = Math.round(Math.max(0, Math.min(100, dragState.startY + dyPct)));
+        syncPrimaryGroupToComponentTopLevel(cfg);
+        updateMediaFramingVisual();
+        pushLivePreviewToTab(false);
+      });
+      const stopDrag = (event) => {
+        if (!dragState || event.pointerId !== dragState.pointerId) return;
+        dragState = null;
+        try { previewTargetRegion.releasePointerCapture(event.pointerId); } catch (_) {}
+      };
+      previewTargetRegion.addEventListener("pointerup", stopDrag);
+      previewTargetRegion.addEventListener("pointercancel", stopDrag);
     }
     bindDataLifecycleEvents();
     document.querySelectorAll(".nav-tab").forEach((btn) => {
@@ -3091,7 +4137,83 @@
     });
 
     setupSettingsNavigation();
-    document.getElementById("btnOpenEditorMediaPicker")?.addEventListener("click", openEditorMediaPicker);
+    document.getElementById("btnSetBackgroundLayer")?.addEventListener("click", () => openLayerPickerForRole("background"));
+    document.getElementById("btnQuickAddSticker")?.addEventListener("click", () => openLayerPickerForRole("sticker"));
+    document.getElementById("btnAddMediaGroup")?.addEventListener("click", () => openLayerPickerForRole("sticker"));
+    document.getElementById("btnEditActiveLayerMedia")?.addEventListener("click", () => openEditorMediaPicker());
+    document.getElementById("btnPlaylistPrev")?.addEventListener("click", () => cycleActiveLayerPlaylist(-1));
+    document.getElementById("btnPlaylistNext")?.addEventListener("click", () => cycleActiveLayerPlaylist(1));
+    document.getElementById("btnClearPickerSelection")?.addEventListener("click", () => {
+      pickerSelectedMediaIds.clear();
+      syncPickerSelectionUI();
+    });
+    document.getElementById("btnMapViewOutline")?.addEventListener("click", () => setCenterMapViewMode("outline"));
+    document.getElementById("btnMapViewList")?.addEventListener("click", () => setCenterMapViewMode("list"));
+    document.getElementById("btnJumpToSiteMatching")?.addEventListener("click", () => setEditorSidebarView("areas", true));
+
+    syncLibraryPrefsBannerVisibility();
+    document.getElementById("btnDismissLibraryPrefsNote")?.addEventListener("click", () => {
+      libraryPrefsBannerDismissedForVisit = true;
+      syncLibraryPrefsBannerVisibility();
+    });
+    document.getElementById("btnDontShowLibraryPrefsNote")?.addEventListener("click", () => {
+      libraryPrefsBannerDismissedForVisit = true;
+      try { localStorage.setItem(LIBRARY_PREFS_NOTE_HIDDEN_KEY, "1"); } catch (_) {}
+      syncLibraryPrefsBannerVisibility();
+    });
+    document.getElementById("btnToggleLibraryPrefsNote")?.addEventListener("click", () => {
+      const banner = document.getElementById("libraryPreferencesBanner");
+      const isHiddenNow = Boolean(banner?.hidden);
+      if (isHiddenNow) {
+        libraryPrefsBannerDismissedForVisit = false;
+        try { localStorage.removeItem(LIBRARY_PREFS_NOTE_HIDDEN_KEY); } catch (_) {}
+      } else {
+        libraryPrefsBannerDismissedForVisit = true;
+      }
+      syncLibraryPrefsBannerVisibility();
+    });
+
+    document.getElementById("btnOpenMediaSettingsFromNote")?.addEventListener("click", () => {
+      switchStudioView("settings");
+      requestAnimationFrame(() => {
+        setActiveSettingsNav("settings-media-storage");
+        document.getElementById("settings-media-storage")?.scrollIntoView({ block: "start", behavior: "smooth" });
+      });
+    });
+    document.getElementById("btnConvertLayerRole")?.addEventListener("click", async () => {
+      const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
+      if (!comp) return;
+      const cfg = ensureComponentInWorkingConfig(comp);
+      const groups = ensureGroupsOnConfig(cfg);
+      const activeGrp = getActiveGroupFromConfig(cfg, false);
+      if (!activeGrp) return;
+      const currentlySticker = getGroupRole(activeGrp) === "sticker";
+      if (currentlySticker && groups.some((g) => g.id !== activeGrp.id && getGroupRole(g) === "background")) {
+        showAlert("This area already has a background. Edit or remove the existing background first.", true);
+        return;
+      }
+      pushUndoState();
+      if (currentlySticker) {
+        activeGrp.layerRole = "background";
+        activeGrp.mediaZoom = Math.max(100, Number(activeGrp.mediaZoom || 100));
+        activeGrp.stickyPosition = true;
+        if (!activeGrp.name || /^Sticker \d+$/i.test(activeGrp.name)) activeGrp.name = "Background";
+        if (activeGrp.opacity === 100) activeGrp.opacity = 85;
+      } else {
+        activeGrp.layerRole = "sticker";
+        activeGrp.mediaZoom = Math.min(45, Number(activeGrp.mediaZoom || 100));
+        activeGrp.stickyPosition = false;
+        const stNum = groups.filter((g) => g.id !== activeGrp.id && getGroupRole(g) === "sticker").length + 1;
+        if (!activeGrp.name || activeGrp.name === "Background") activeGrp.name = `Sticker ${stNum}`;
+        if (activeGrp.opacity === 85) activeGrp.opacity = 100;
+      }
+      normalizeGroupStackOrder(groups);
+      syncPrimaryGroupToComponentTopLevel(cfg);
+      await pushLivePreviewToTab(false);
+      renderAllPanels();
+    });
+
+    document.getElementById("btnOpenEditorMediaPicker")?.addEventListener("click", () => openLayerPickerForRole("background"));
     document.getElementById("btnOpenSelectedAreaPreview")?.addEventListener("click", () => switchStudioView("preview"));
     document.getElementById("btnOpenFullMediaLibrary")?.addEventListener("click", () => switchStudioView("library"));
     document.getElementById("btnCreateThemeFromEmpty")?.addEventListener("click", () => openThemeModal());
@@ -3107,7 +4229,10 @@
     if (pickerDialog) {
       pickerDialog.addEventListener("close", () => {
         pickerSelectedMediaIds.clear();
-        renderMediaLibraryGrids();
+        pickerContextRole = null;
+        prePickerWorkingSnapshot = null;
+        pruneEmptyGroupsOnSelectedArea();
+        renderAllPanels();
       });
       pickerDialog.addEventListener("click", (event) => {
         if (event.target === pickerDialog) closeEditorMediaPicker();
@@ -3318,7 +4443,10 @@
       if (!comp) return;
       const value = Math.max(0, Math.min(100, Number(event.target.value) || 0));
       document.getElementById("valVideoVolume").textContent = `${value}%`;
-      ensureComponentInWorkingConfig(comp).videoVolume = value;
+      const cfg = ensureComponentInWorkingConfig(comp);
+      const activeGrp = getActiveGroupFromConfig(cfg, true);
+      activeGrp.videoVolume = value;
+      syncPrimaryGroupToComponentTopLevel(cfg);
       scheduleSliderPreviewSync();
     });
 
@@ -3343,16 +4471,20 @@
     });
 
     const sliderDefs = [
-      ["sliderOpacity", "valOpacity", "opacity", "%"],
-      ["sliderBrightness", "valBrightness", "brightness", "%"],
-      ["sliderContrast", "valContrast", "contrast", "%"],
-      ["sliderSaturation", "valSaturation", "saturation", "%"],
-      ["sliderBlur", "valBlur", "blur", " px"],
-      ["sliderDimmer", "valDimmer", "tintOpacity", "%"],
-      ["sliderBackdropBlur", "valBackdropBlur", "backdropBlurPx", " px"]
+      ["sliderOpacity", "valOpacity", "opacity", "%", true],
+      ["sliderBrightness", "valBrightness", "brightness", "%", true],
+      ["sliderContrast", "valContrast", "contrast", "%", true],
+      ["sliderSaturation", "valSaturation", "saturation", "%", true],
+      ["sliderBlur", "valBlur", "blur", " px", true],
+      ["sliderInspectorZoom", "valInspectorZoom", "mediaZoom", "%", true],
+      ["sliderInspectorPosX", "valInspectorPosX", "mediaPositionX", "%", true],
+      ["sliderInspectorPosY", "valInspectorPosY", "mediaPositionY", "%", true],
+      ["sliderInspectorRotation", "valInspectorRotation", "rotationDeg", "°", true],
+      ["sliderDimmer", "valDimmer", "tintOpacity", "%", false],
+      ["sliderBackdropBlur", "valBackdropBlur", "backdropBlurPx", " px", false]
     ];
 
-    for (const [id, valId, prop, unit] of sliderDefs) {
+    for (const [id, valId, prop, unit, isGroupScoped] of sliderDefs) {
       const el = document.getElementById(id);
       if (!el) continue;
       el.addEventListener("mousedown", () => pushUndoState());
@@ -3365,12 +4497,34 @@
         const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
         if (!comp) return;
         const val = Number(e.target.value);
-        document.getElementById(valId).textContent = `${val}${unit}`;
+        const valNode = document.getElementById(valId);
+        if (valNode) valNode.textContent = `${val}${unit}`;
         const cfg = ensureComponentInWorkingConfig(comp);
-        cfg[prop] = val;
+        if (isGroupScoped) {
+          const activeGrp = getActiveGroupFromConfig(cfg, true);
+          activeGrp[prop] = val;
+          if (prop === "mediaZoom") {
+            syncInspectorRoleVisibility(getGroupRole(activeGrp) === "sticker", true, false, ensureGroupsOnConfig(cfg).some((g) => getGroupRole(g) === "background"));
+          }
+          syncPrimaryGroupToComponentTopLevel(cfg);
+        } else {
+          cfg[prop] = val;
+        }
         scheduleSliderPreviewSync();
       });
     }
+
+    document.getElementById("chkMediaStickyPosition")?.addEventListener("change", (event) => {
+      const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
+      if (!comp) return;
+      pushUndoState();
+      const cfg = ensureComponentInWorkingConfig(comp);
+      const activeGrp = getActiveGroupFromConfig(cfg, true);
+      activeGrp.stickyPosition = Boolean(event.target.checked);
+      syncPrimaryGroupToComponentTopLevel(cfg);
+      pushLivePreviewToTab(false);
+      updateTopbarDraftControls();
+    });
 
     const updateVideoLoopTrim = async () => {
       const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
@@ -3379,8 +4533,10 @@
       const startVal = Math.max(0, Number(document.getElementById("inputVideoLoopStartSec")?.value) || 0);
       const endVal = Math.max(0, Number(document.getElementById("inputVideoLoopEndSec")?.value) || 0);
       const cfg = ensureComponentInWorkingConfig(comp);
-      cfg.videoLoopStartSec = Math.round(startVal * 10) / 10;
-      cfg.videoLoopEndSec = endVal > startVal + 0.2 ? Math.round(endVal * 10) / 10 : 0;
+      const activeGrp = getActiveGroupFromConfig(cfg, true);
+      activeGrp.videoLoopStartSec = Math.round(startVal * 10) / 10;
+      activeGrp.videoLoopEndSec = endVal > startVal + 0.2 ? Math.round(endVal * 10) / 10 : 0;
+      syncPrimaryGroupToComponentTopLevel(cfg);
       await pushLivePreviewToTab(false);
       renderRightInspectorPanel();
       updateTopbarDraftControls();
@@ -3405,7 +4561,9 @@
         if (!comp) return;
         pushUndoState();
         const cfg = ensureComponentInWorkingConfig(comp);
-        cfg.fitMode = btn.dataset.fit;
+        const activeGrp = getActiveGroupFromConfig(cfg, true);
+        activeGrp.fitMode = btn.dataset.fit;
+        syncPrimaryGroupToComponentTopLevel(cfg);
         pushLivePreviewToTab(false);
         renderRightInspectorPanel();
       });
@@ -3416,20 +4574,22 @@
       if (!comp) return;
       pushUndoState();
       const cfg = ensureComponentInWorkingConfig(comp);
+      const activeGrp = getActiveGroupFromConfig(cfg, true);
       if (e.target.value === "custom") {
-        const current = Number(cfg.rotationIntervalSec || 0);
+        const current = Number(activeGrp.rotationIntervalSec || 0);
         const initial = current > 0 ? current : 300;
         document.getElementById("rotationHours").value = String(Math.floor(initial / 3600));
         document.getElementById("rotationMinutes").value = String(Math.floor((initial % 3600) / 60));
         document.getElementById("rotationSeconds").value = String(initial % 60);
         document.getElementById("customRotationControls").hidden = false;
-        cfg.rotationIntervalSec = initial;
-        cfg.rotationMode = "custom";
+        activeGrp.rotationIntervalSec = initial;
+        activeGrp.rotationMode = "custom";
       } else {
-        cfg.rotationIntervalSec = Number(e.target.value);
-        cfg.rotationMode = "preset";
+        activeGrp.rotationIntervalSec = Number(e.target.value);
+        activeGrp.rotationMode = "preset";
         document.getElementById("customRotationControls").hidden = true;
       }
+      syncPrimaryGroupToComponentTopLevel(cfg);
       pushLivePreviewToTab(false); renderCenterLayoutMap(); renderRightInspectorPanel(); updateTopbarDraftControls();
     });
 
@@ -3445,8 +4605,10 @@
       document.getElementById("rotationMinutes").value = String(minutes);
       document.getElementById("rotationSeconds").value = String(seconds);
       const cfg = ensureComponentInWorkingConfig(comp);
-      cfg.rotationIntervalSec = hours * 3600 + minutes * 60 + seconds;
-      cfg.rotationMode = "custom";
+      const activeGrp = getActiveGroupFromConfig(cfg, true);
+      activeGrp.rotationIntervalSec = hours * 3600 + minutes * 60 + seconds;
+      activeGrp.rotationMode = "custom";
+      syncPrimaryGroupToComponentTopLevel(cfg);
       await pushLivePreviewToTab(false); renderCenterLayoutMap(); updateTopbarDraftControls();
     };
     ["rotationHours", "rotationMinutes", "rotationSeconds"].forEach((id) => document.getElementById(id)?.addEventListener("change", updateCustomRotationInterval));
@@ -3455,7 +4617,10 @@
       const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
       if (!comp) return;
       pushUndoState();
-      ensureComponentInWorkingConfig(comp).rotationWaitForVideoEnd = event.target.checked;
+      const cfg = ensureComponentInWorkingConfig(comp);
+      const activeGrp = getActiveGroupFromConfig(cfg, true);
+      activeGrp.rotationWaitForVideoEnd = event.target.checked;
+      syncPrimaryGroupToComponentTopLevel(cfg);
       await pushLivePreviewToTab(false); renderCenterLayoutMap(); renderRightInspectorPanel(); updateTopbarDraftControls();
     });
 
@@ -3464,7 +4629,9 @@
       if (!comp) return;
       pushUndoState();
       const cfg = ensureComponentInWorkingConfig(comp);
-      cfg.shuffle = e.target.checked;
+      const activeGrp = getActiveGroupFromConfig(cfg, true);
+      activeGrp.shuffle = e.target.checked;
+      syncPrimaryGroupToComponentTopLevel(cfg);
       pushLivePreviewToTab(false);
       updateTopbarDraftControls();
     });
@@ -3525,6 +4692,13 @@
         pushUndoState();
         const cfg = ensureComponentInWorkingConfig(comp);
         Object.assign(cfg, preset);
+        const groups = ensureGroupsOnConfig(cfg);
+        const targetBg = groups.find((g) => getGroupRole(g) === "background") || getActiveGroupFromConfig(cfg, false);
+        if (targetBg) {
+          if (preset.opacity !== undefined) targetBg.opacity = preset.opacity;
+          if (preset.blur !== undefined) targetBg.blur = preset.blur;
+          syncPrimaryGroupToComponentTopLevel(cfg);
+        }
         quickLooksRow.querySelectorAll(".quick-look-btn").forEach((b) => b.classList.toggle("active", b === btn));
         renderRightInspectorPanel();
         pushLivePreviewToTab(false);

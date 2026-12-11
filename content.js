@@ -1495,7 +1495,8 @@
 
       case "CHAMELEON_YIELD_AUDIO_FOCUS": {
         if (renderer && renderer.videoPlaybackManager) {
-          renderer.videoPlaybackManager.yieldAudioFocus(message.compId);
+          const targetCompId = renderer.videoPlaybackManager.mixedAudioEnabled ? null : message.compId;
+          renderer.videoPlaybackManager.yieldAudioFocus(targetCompId);
         }
         return { ok: true, yielded: true };
       }
@@ -1641,6 +1642,17 @@
             }
             if (comp.activeMediaId === deletedId) {
               comp.activeMediaId = (Array.isArray(comp.playlist) && comp.playlist.length > 0) ? comp.playlist[0] : null;
+            }
+            if (Array.isArray(comp.groups)) {
+              for (const grp of comp.groups) {
+                if (!grp || typeof grp !== "object") continue;
+                if (Array.isArray(grp.playlist)) {
+                  grp.playlist = grp.playlist.filter((id) => id !== deletedId);
+                }
+                if (grp.activeMediaId === deletedId) {
+                  grp.activeMediaId = (Array.isArray(grp.playlist) && grp.playlist.length > 0) ? grp.playlist[0] : null;
+                }
+              }
             }
           }
         };

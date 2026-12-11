@@ -2898,11 +2898,17 @@
       const hasOwnActiveMedia = typeof comp.activeMediaId === "string" && comp.activeMediaId.length > 0;
       const hasOwnPlaylist = Array.isArray(comp.playlist) && comp.playlist.length > 0;
 
-      if (!hasOwnActiveMedia && !hasOwnPlaylist) {
+      if (!hasOwnActiveMedia && !hasOwnPlaylist && (!Array.isArray(comp.groups) || comp.groups.length === 0)) {
         if (defaultMediaId) resolved.activeMediaId = defaultMediaId;
         resolved.playlist = [...defaultPlaylist];
       } else {
         resolved.playlist = Array.isArray(comp.playlist) ? [...comp.playlist] : [];
+      }
+
+      if (Array.isArray(comp.groups)) {
+        resolved.groups = comp.groups
+          .filter((g) => g && typeof g === "object")
+          .map((g, idx) => normalizeMediaGroup(g, resolved, idx));
       }
 
       resolvedComponents[compId] = resolved;
@@ -2941,6 +2947,21 @@
             for (const pid of comp.playlist) {
               if (pid !== comp.activeMediaId) {
                 track(pid, { siteKey, compId, compLabel: label }, null);
+              }
+            }
+          }
+          if (Array.isArray(comp.groups)) {
+            for (const grp of comp.groups) {
+              if (!grp || typeof grp !== "object") continue;
+              if (grp.activeMediaId) {
+                track(grp.activeMediaId, { siteKey, compId, compLabel: label }, null);
+              }
+              if (Array.isArray(grp.playlist)) {
+                for (const pid of grp.playlist) {
+                  if (pid !== grp.activeMediaId) {
+                    track(pid, { siteKey, compId, compLabel: label }, null);
+                  }
+                }
               }
             }
           }
@@ -2988,6 +3009,19 @@
             if (comp.activeMediaId === mediaId) {
               comp.activeMediaId = (Array.isArray(comp.playlist) && comp.playlist.length > 0) ? comp.playlist[0] : null;
               compChanged = true;
+            }
+            if (Array.isArray(comp.groups)) {
+              for (const grp of comp.groups) {
+                if (!grp || typeof grp !== "object") continue;
+                if (Array.isArray(grp.playlist) && grp.playlist.includes(mediaId)) {
+                  grp.playlist = grp.playlist.filter((id) => id !== mediaId);
+                  compChanged = true;
+                }
+                if (grp.activeMediaId === mediaId) {
+                  grp.activeMediaId = (Array.isArray(grp.playlist) && grp.playlist.length > 0) ? grp.playlist[0] : null;
+                  compChanged = true;
+                }
+              }
             }
             if (compChanged) {
               nextSite.components[compId] = comp;
@@ -3462,15 +3496,127 @@
       return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
     };
     return {
-      zoom: clamp(config.mediaZoom, 100, 100, 300),
+      zoom: clamp(config.mediaZoom, 100, 0, 300),
       x: clamp(config.mediaPositionX, 50, 0, 100),
       y: clamp(config.mediaPositionY, 50, 0, 100)
     };
   }
 
+  function normalizeMediaGroup(group = {}, fallback = {}, index = 0) {
+    const clamp = (value, fallbackVal, min, max) => {
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallbackVal;
+    };
+    const rawId = typeof group.id === "string" && group.id && !DANGEROUS_KEYS.has(group.id)
+      ? group.id
+      : `grp_${index + 1}`;
+    const playlist = Array.isArray(group.playlist)
+      ? group.playlist.filter((id) => typeof id === "string" && id.length > 0 && !DANGEROUS_KEYS.has(id))
+      : (typeof group.activeMediaId === "string" && group.activeMediaId ? [group.activeMediaId] : []);
+    const activeMediaId = typeof group.activeMediaId === "string" && group.activeMediaId && !DANGEROUS_KEYS.has(group.activeMediaId)
+      ? group.activeMediaId
+      : (playlist[0] || null);
+    const zoom = clamp(group.mediaZoom ?? fallback.mediaZoom, 100, 0, 300);
+    const explicitRole = group.layerRole === "sticker" || group.layerRole === "background"
+      ? group.layerRole
+      : (fallback.layerRole === "sticker" || fallback.layerRole === "background" ? fallback.layerRole : null);
+    const layerRole = (explicitRole === "sticker" || zoom < 100) ? "sticker" : "background";
+    const defaultOpacity = layerRole === "sticker" ? 100 : 85;
+    const stickyDefault = typeof fallback.stickyPosition === "boolean"
+      ? fallback.stickyPosition
+      : (layerRole === "background");
+    return {
+      id: rawId,
+      name: typeof group.name === "string" && group.name.trim()
+        ? group.name.trim()
+        : (layerRole === "sticker" ? `Sticker ${index + 1}` : `Background`),
+      layerRole,
+      enabled: group.enabled !== false,
+      playlist,
+      activeMediaId,
+      rotationIntervalSec: Number(group.rotationIntervalSec ?? fallback.rotationIntervalSec ?? 0) || 0,
+      shuffle: Boolean(group.shuffle ?? fallback.shuffle),
+      rotationWaitForVideoEnd: group.rotationWaitForVideoEnd !== undefined
+        ? group.rotationWaitForVideoEnd !== false
+        : fallback.rotationWaitForVideoEnd !== false,
+      fitMode: typeof (group.fitMode || fallback.fitMode) === "string" ? (group.fitMode || fallback.fitMode) : "cover",
+      mediaZoom: zoom,
+      mediaPositionX: clamp(group.mediaPositionX ?? fallback.mediaPositionX, 50, 0, 100),
+      mediaPositionY: clamp(group.mediaPositionY ?? fallback.mediaPositionY, 50, 0, 100),
+      rotationDeg: clamp(group.rotationDeg ?? fallback.rotationDeg, 0, -180, 180),
+      stickyPosition: typeof group.stickyPosition === "boolean" ? group.stickyPosition : stickyDefault,
+      opacity: clamp(group.opacity ?? fallback.opacity, defaultOpacity, 0, 100),
+      brightness: clamp(group.brightness ?? fallback.brightness, 100, 0, 300),
+      contrast: clamp(group.contrast ?? fallback.contrast, 100, 0, 300),
+      saturation: clamp(group.saturation ?? fallback.saturation, 100, 0, 300),
+      blur: clamp(group.blur ?? fallback.blur, 0, 0, 48),
+      videoMuted: typeof group.videoMuted === "boolean"
+        ? group.videoMuted
+        : (typeof fallback.videoMuted === "boolean" ? fallback.videoMuted : true),
+      videoVolume: clamp(group.videoVolume ?? fallback.videoVolume, 35, 0, 100),
+      videoPaused: Boolean(group.videoPaused ?? fallback.videoPaused),
+      videoAudioRequestedAt: Number(group.videoAudioRequestedAt ?? fallback.videoAudioRequestedAt ?? 0) || 0,
+      videoLoopStartSec: clamp(group.videoLoopStartSec ?? fallback.videoLoopStartSec, 0, 0, 3600),
+      videoLoopEndSec: clamp(group.videoLoopEndSec ?? fallback.videoLoopEndSec, 0, 0, 3600)
+    };
+  }
+
+  function getComponentGroups(component = {}) {
+    if (!component || typeof component !== "object") return [];
+    if (Array.isArray(component.groups) && component.groups.length > 0) {
+      return component.groups
+        .filter((g) => g && typeof g === "object")
+        .map((g, idx) => normalizeMediaGroup(g, component, idx));
+    }
+    const hasMedia = (typeof component.activeMediaId === "string" && component.activeMediaId.length > 0) ||
+      (Array.isArray(component.playlist) && component.playlist.length > 0);
+    if (!hasMedia) return [];
+    const legacySticky = typeof component.stickyPosition === "boolean"
+      ? component.stickyPosition
+      : (Number(component.mediaZoom ?? 100) >= 100);
+    return [normalizeMediaGroup({
+      id: "grp_primary",
+      name: "Layer 1",
+      ...component,
+      stickyPosition: legacySticky
+    }, component, 0)];
+  }
+
+  function classifyLayerRole(groupOrConfig = {}) {
+    if (!groupOrConfig || typeof groupOrConfig !== "object") return "background";
+    if (groupOrConfig.layerRole === "sticker") return "sticker";
+    const zoom = Number(groupOrConfig.mediaZoom ?? 100);
+    if (Number.isFinite(zoom) && zoom < 100) return "sticker";
+    return "background";
+  }
+
+  function hasFullAreaBackground(componentOrGroups) {
+    const groups = Array.isArray(componentOrGroups)
+      ? componentOrGroups
+      : getComponentGroups(componentOrGroups || {});
+    return groups.some((g) => {
+      if (!g || g.enabled === false) return false;
+      const hasMedia = (typeof g.activeMediaId === "string" && g.activeMediaId.length > 0) ||
+        (Array.isArray(g.playlist) && g.playlist.length > 0);
+      return hasMedia && classifyLayerRole(g) === "background";
+    });
+  }
+
   function getPreviewMediaIds(component = {}) {
-    const playlist = Array.isArray(component.playlist) ? component.playlist : [];
-    const ids = playlist.length > 0 ? playlist : [component.activeMediaId];
+    const ids = [];
+    if (Array.isArray(component.groups) && component.groups.length > 0) {
+      for (const grp of component.groups) {
+        if (!grp || typeof grp !== "object") continue;
+        if (Array.isArray(grp.playlist) && grp.playlist.length > 0) {
+          ids.push(...grp.playlist);
+        } else if (grp.activeMediaId) {
+          ids.push(grp.activeMediaId);
+        }
+      }
+    } else {
+      const playlist = Array.isArray(component.playlist) ? component.playlist : [];
+      ids.push(...(playlist.length > 0 ? playlist : [component.activeMediaId]));
+    }
     return [...new Set(ids.filter((id) => typeof id === "string" && id.length > 0))];
   }
 
@@ -3542,6 +3688,10 @@
     findThemeForTarget,
     resolveEffectiveConfig,
     normalizeMediaFraming,
+    normalizeMediaGroup,
+    getComponentGroups,
+    classifyLayerRole,
+    hasFullAreaBackground,
     getPreviewMediaIds,
     projectPreviewRect,
     getMediaUsageReferences,

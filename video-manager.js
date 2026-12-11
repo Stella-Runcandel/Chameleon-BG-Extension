@@ -27,6 +27,7 @@
       // Map<compId, ComponentVideoState>
       this.components = new Map();
       this.audibleOwnerCompId = null;
+      this.mixedAudioEnabled = options.mixedAudioEnabled !== false;
       this.pausedGlobally = false;
       this.pausedByVisibility = false;
       this.documentAudioAllowed = false;
@@ -356,7 +357,12 @@
         state.lastAudioRequestedAt = ++this.audioRequestSequence;
         state.audioBlockedByPolicy = false;
         state.waitingForGesture = false;
-        // When user explicitly unmutes, they become the candidate for audio focus
+        if (this.mixedAudioEnabled) {
+          for (const st of this.components.values()) {
+            st.yieldedFocus = false;
+          }
+        }
+        // When user explicitly unmutes, they become the primary candidate for cross-tab audio focus
         this.audibleOwnerCompId = compId;
         this.requestGlobalAudioFocus(compId);
       } else {
@@ -425,7 +431,8 @@
         state.isEligibleForPlayback === false ||
         state.isUnloaded;
       const isAudibleOwner = this.audibleOwnerCompId === state.compId;
-      const shouldBeMuted = state.userMuted || !isAudibleOwner || state.audioBlockedByPolicy || state.yieldedFocus;
+      const allowsAudio = this.mixedAudioEnabled ? !state.userMuted : (!state.userMuted && isAudibleOwner);
+      const shouldBeMuted = !allowsAudio || state.audioBlockedByPolicy || state.yieldedFocus;
       const targetVolume = Math.max(0, Math.min(1, normalizeVolume(state.userVolume, 35) / 100));
 
       el.volume = targetVolume;
@@ -529,7 +536,9 @@
       }
 
       for (const st of this.components.values()) {
-        const isAudible = st.compId === this.audibleOwnerCompId;
+        const isAudible = this.mixedAudioEnabled
+          ? (!st.userMuted && st.userVolume > 0 && !st.pausedByUser && !st.pausedGlobally && !st.pausedByVisibility && !st.yieldedFocus && st.isEligibleForPlayback !== false)
+          : (st.compId === this.audibleOwnerCompId);
         if (st.videoEl) {
           if (!isAudible) {
             st.videoEl.muted = true;

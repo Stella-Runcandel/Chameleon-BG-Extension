@@ -1240,9 +1240,9 @@ async function runUnitTests() {
     assert.strictEqual(v1.muted, false, "v1 is unmuted");
 
     mgr.setUserMute("v2", false);
-    assert.strictEqual(mgr.audibleOwnerCompId, "v2", "v2 becomes new audible owner");
+    assert.strictEqual(mgr.audibleOwnerCompId, "v2", "v2 becomes primary audible owner for cross-tab focus");
     assert.strictEqual(v2.muted, false, "v2 is unmuted");
-    assert.strictEqual(v1.muted, true, "v1 is muted because only one video can be audible");
+    assert.strictEqual(v1.muted, false, "v1 stays unmuted in mixed-audio mode");
 
     const v3 = makeMockVideo();
     v3.__rejectAudible = true;
@@ -1637,7 +1637,7 @@ async function runUnitTests() {
     assert(!rebalanceSlice.includes("layer.isIntersecting === false || allVideoLayers.indexOf(layer) >= maxVideos"), "Scrolling off-screen must pause rather than unload video src so currentTime is preserved");
     assert(rendererJs.includes("layer.savedCurrentTime"), "unloadVideoSource and restoreUnloadedVideoSource preserve savedCurrentTime");
     assert(rendererJs.includes("videoEl.currentTime = 0;"), "ended listener explicitly restarts looping videos from 0");
-    assert(studioJs.includes("otherCfg.videoMuted = true"), "Unmuting a video in Studio mutes other components so UI badges stay accurate");
+    assert(!studioJs.includes("otherCfg.videoMuted = true"), "Unmuting a video in Studio allows mixed audio within the same page");
 
     // Verify ISOBMFF MP4 box parser extracts exact video vs audio track durations
     const makeBox = (type, payloadBytes) => {
@@ -3148,6 +3148,386 @@ async function runUnitTests() {
 
     renderer.destroyAll();
     return "Verified nested shell softening, live backdropBlur updates, toggle-off restoration, trailing dialog protection, late-hydration soften pass, and div :has() contrast guard";
+  });
+
+  await test("U50", "Media groups schema, 0-300% framing bounds, and group media reference tracking", async () => {
+    assert.deepStrictEqual(
+      StorageService.normalizeMediaFraming({ mediaZoom: 0, mediaPositionX: 15, mediaPositionY: 85 }),
+      { zoom: 0, x: 15, y: 85 },
+      "Framing allows 0% zoom down to ~1px"
+    );
+    assert.deepStrictEqual(
+      StorageService.normalizeMediaFraming({ mediaZoom: -20, mediaPositionX: 120, mediaPositionY: -5 }),
+      { zoom: 0, x: 100, y: 0 },
+      "Framing clamps negative zoom to 0 and positions to 0-100"
+    );
+
+    const groups = StorageService.getComponentGroups({
+      groups: [
+        { id: "g1", name: "Layer 1", activeMediaId: "m1", playlist: ["m1"], mediaZoom: 100, stickyPosition: true },
+        { id: "g2", name: "Layer 2", activeMediaId: "m2", playlist: ["m2", "m3"], mediaZoom: 25, mediaPositionX: 80, mediaPositionY: 20, rotationDeg: -12, stickyPosition: false }
+      ]
+    });
+    assert.strictEqual(groups.length, 2, "Returns both groups");
+    assert.strictEqual(groups[0].stickyPosition, true, "Group 1 preserves stickyPosition");
+    assert.strictEqual(groups[1].stickyPosition, false, "Group 2 auto-scrolls by default");
+    assert.strictEqual(groups[1].mediaZoom, 25, "Group 2 keeps 25% size");
+    assert.strictEqual(groups[1].rotationDeg, -12, "Group 2 keeps rotationDeg");
+
+    const siteCfg = {
+      components: {
+        sidebar: {
+          enabled: true,
+          groups
+        }
+      }
+    };
+    assert.strictEqual(AccessControl.isMediaAssignedToSite(siteCfg, "m3"), true, "isMediaAssignedToSite detects media inside component groups");
+    assert.strictEqual(AccessControl.isMediaAssignedToSite(siteCfg, "m999"), false, "Unassigned media rejected");
+    assert.deepStrictEqual(StorageService.getPreviewMediaIds(siteCfg.components.sidebar), ["m1", "m2", "m3"], "getPreviewMediaIds collects across all groups");
+
+    const mockStorage = createMockChromeStorage({
+      "siteCfg::https://example.com": {
+        siteKey: "https://example.com",
+        revision: 1,
+        components: siteCfg.components
+      }
+    });
+    const usage = await StorageService.getMediaUsageReferences(mockStorage);
+    assert.strictEqual(usage.m3?.count, 1, "Usage tracking counts media inside groups");
+    await StorageService.pruneDeletedMediaReferences(mockStorage, "m3");
+    const afterPrune = await mockStorage.get("siteCfg::https://example.com");
+    assert.deepStrictEqual(afterPrune["siteCfg::https://example.com"].components.sidebar.groups[1].playlist, ["m2"], "Prune removes deleted media from group playlists");
+    return "Verified 0-300% framing, multi-group normalization, AccessControl, usage tracking, and pruning";
+  });
+
+  await test("U51", "Multi-group concurrent rendering, scroll vs sticky stages, 0% scale, and zero innerHTML", async () => {
+    const RendererEngine = require(path.join(__dirname, "..", "renderer-engine.js"));
+    const makeEl = (tag) => {
+      const styleMap = new Map();
+      const attrs = {};
+      const children = [];
+      const el = {
+        nodeType: 1,
+        tagName: String(tag || "div").toUpperCase(),
+        children,
+        parentElement: null,
+        clientHeight: 500,
+        scrollHeight: 1400,
+        _computed: { position: "static", overflowY: "auto", backgroundColor: "transparent", backgroundImage: "none", display: "block" },
+        style: {
+          setProperty: (k, v) => styleMap.set(k, String(v)),
+          getPropertyValue: (k) => styleMap.get(k) || "",
+          getPropertyPriority: () => "",
+          removeProperty: (k) => styleMap.delete(k)
+        },
+        getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        removeAttribute: (k) => { delete attrs[k]; },
+        hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+        appendChild: (c) => { c.parentElement = el; children.push(c); return c; },
+        insertBefore: (c, ref) => {
+          c.parentElement = el;
+          const idx = ref ? children.indexOf(ref) : -1;
+          if (idx >= 0) children.splice(idx, 0, c);
+          else children.push(c);
+          return c;
+        },
+        remove: () => {
+          if (!el.parentElement) return;
+          const idx = el.parentElement.children.indexOf(el);
+          if (idx >= 0) el.parentElement.children.splice(idx, 1);
+          el.parentElement = null;
+        },
+        contains: (other) => other === el || children.some((c) => c === other || c.contains(other)),
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        addEventListener: () => {},
+        removeEventListener: () => {}
+      };
+      return el;
+    };
+
+    const htmlEl = makeEl("html");
+    const body = makeEl("body");
+    const sidebarEl = makeEl("aside");
+    sidebarEl.id = "sidebar";
+    body.appendChild(sidebarEl);
+
+    const mockDoc = {
+      documentElement: htmlEl,
+      body,
+      hidden: false,
+      createElement: (tag) => makeEl(tag),
+      querySelectorAll: () => [],
+      querySelector: (sel) => (sel === "#sidebar" ? sidebarEl : null),
+      getElementById: () => null,
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+    const mockWin = {
+      innerWidth: 1440,
+      innerHeight: 900,
+      getComputedStyle: (el) => el._computed,
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+
+    const renderer = RendererEngine.createBackgroundRenderer({
+      document: mockDoc,
+      window: mockWin,
+      fetchMediaRecord: async (id) => ({
+        found: true,
+        record: { id, mediaType: "preset", gradient: "linear-gradient(#111,#222)" },
+        blob: null
+      }),
+      createObjectUrl: () => "blob:test"
+    });
+
+    await renderer.applySiteCustomizations({
+      enabled: true,
+      components: {
+        "#sidebar": {
+          enabled: true,
+          locator: { id: "#sidebar", fallbackSelector: "#sidebar" },
+          groups: [
+            { id: "g_sticky", name: "Layer 1", activeMediaId: "preset-aurora", playlist: ["preset-aurora"], mediaZoom: 100, stickyPosition: true },
+            { id: "g_scroll", name: "Layer 2", activeMediaId: "preset-midnight", playlist: ["preset-midnight"], mediaZoom: 0, mediaPositionX: 82, mediaPositionY: 18, rotationDeg: 15, stickyPosition: false }
+          ]
+        }
+      }
+    }, { extensionEnabled: true });
+
+    const diag = renderer.getDiagnostics();
+    assert.strictEqual(diag.activeLayerCount, 2, "Both groups render simultaneously on the same element");
+    const wrapEl = sidebarEl.children.find((c) => c.className === "chameleon-bg-layer-wrap");
+    assert(wrapEl, "Host wrapEl created");
+    const scrollStage = wrapEl.children.find((c) => c.className === "chameleon-bg-scroll-stage");
+    const stickyStage = wrapEl.children.find((c) => c.className === "chameleon-bg-sticky-stage");
+    assert(scrollStage && stickyStage, "Both scroll and sticky stages exist inside wrapEl");
+    assert.strictEqual(scrollStage.children.length, 1, "Auto-scroll group mounted in scrollStage");
+    assert.strictEqual(stickyStage.children.filter((c) => c.className === "chameleon-bg-media").length, 1, "Sticky group mounted in stickyStage");
+    const shrunkMedia = scrollStage.children[0];
+    assert(shrunkMedia.style.getPropertyValue("transform").includes("scale(0.002)") && shrunkMedia.style.getPropertyValue("transform").includes("rotate(15deg)"), "0% zoom renders ~1px scale with rotation");
+
+    const studioJs = fs.readFileSync(path.join(__dirname, "..", "studio.js"), "utf8");
+    const rendererJs = fs.readFileSync(path.join(__dirname, "..", "renderer-engine.js"), "utf8");
+    assert(!/\.(?:innerHTML|outerHTML)\s*=|\.insertAdjacentHTML\s*\(/.test(studioJs), "studio.js must have zero innerHTML/outerHTML/insertAdjacentHTML");
+    assert(!/\.(?:innerHTML|outerHTML)\s*=|\.insertAdjacentHTML\s*\(/.test(rendererJs), "renderer-engine.js must have zero innerHTML/outerHTML/insertAdjacentHTML");
+
+    renderer.destroyAll();
+    assert.strictEqual(sidebarEl.children.filter((c) => c.getAttribute("data-chameleon-owned") === "true").length, 0, "destroyAll cleanly removes all owned nodes");
+    return "Verified concurrent multi-group rendering, scroll vs sticky stages, 0% scale, zero innerHTML, and clean teardown";
+  });
+
+  await test("U52", "Background vs Sticker classification, stickers-only zero-gray-dimmer, stacking order, and streamlined Studio UI", async () => {
+    const RendererEngine = require(path.join(__dirname, "..", "renderer-engine.js"));
+    assert.strictEqual(StorageService.classifyLayerRole({ mediaZoom: 100 }), "background");
+    assert.strictEqual(StorageService.classifyLayerRole({ mediaZoom: 150 }), "background");
+    assert.strictEqual(StorageService.classifyLayerRole({ mediaZoom: 40 }), "sticker");
+    assert.strictEqual(StorageService.classifyLayerRole({ layerRole: "sticker", mediaZoom: 120 }), "sticker");
+    assert.strictEqual(StorageService.hasFullAreaBackground({
+      groups: [{ id: "s1", activeMediaId: "m1", playlist: ["m1"], mediaZoom: 35, layerRole: "sticker" }]
+    }), false, "Stickers-only config reports no full-area background");
+    assert.strictEqual(StorageService.hasFullAreaBackground({
+      groups: [
+        { id: "s1", activeMediaId: "m1", playlist: ["m1"], mediaZoom: 35, layerRole: "sticker" },
+        { id: "bg", activeMediaId: "m2", playlist: ["m2"], mediaZoom: 100, layerRole: "background" }
+      ]
+    }), true, "Mixed config reports active full-area background");
+
+    const makeEl = (tag, opts = {}) => {
+      const styleMap = new Map();
+      const attrs = {};
+      const children = [];
+      const el = {
+        nodeType: 1,
+        tagName: String(tag || "div").toUpperCase(),
+        children,
+        parentElement: null,
+        clientHeight: opts.clientHeight ?? 900,
+        scrollHeight: opts.scrollHeight ?? 900,
+        _rect: opts.rect || { width: 1440, height: 900, top: 0, left: 0 },
+        _computed: { position: "static", overflowY: "auto", backgroundColor: opts.bg || "rgba(0, 0, 0, 0)", backgroundImage: "none", display: "block" },
+        getBoundingClientRect: () => el._rect,
+        style: {
+          setProperty: (k, v) => styleMap.set(k, String(v)),
+          getPropertyValue: (k) => styleMap.get(k) || "",
+          getPropertyPriority: () => "",
+          removeProperty: (k) => styleMap.delete(k)
+        },
+        getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        removeAttribute: (k) => { delete attrs[k]; },
+        hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+        appendChild: (c) => { c.parentElement = el; children.push(c); return c; },
+        insertBefore: (c, ref) => {
+          c.parentElement = el;
+          const idx = ref ? children.indexOf(ref) : -1;
+          if (idx >= 0) children.splice(idx, 0, c);
+          else children.push(c);
+          return c;
+        },
+        remove: () => {
+          if (!el.parentElement) return;
+          const idx = el.parentElement.children.indexOf(el);
+          if (idx >= 0) el.parentElement.children.splice(idx, 1);
+          el.parentElement = null;
+        },
+        contains: (other) => other === el || children.some((c) => c === other || c.contains(other)),
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        addEventListener: () => {},
+        removeEventListener: () => {}
+      };
+      return el;
+    };
+
+    const htmlEl = makeEl("html", { bg: "rgb(255, 255, 255)" });
+    const bodyEl = makeEl("body", { bg: "rgba(0, 0, 0, 0)" });
+    const contentsWrap = makeEl("div", { bg: "rgba(0, 0, 0, 0)", rect: { width: 0, height: 0, top: 0, left: 0 } });
+    contentsWrap._computed.display = "contents";
+    const fullShell = makeEl("div", { bg: "rgb(255, 255, 255)", rect: { width: 1440, height: 900, top: 0, left: 0 } });
+    const cardBand = makeEl("div", { bg: "rgb(245, 245, 245)", rect: { width: 1440, height: 300, top: 100, left: 0 } });
+    const panelEl = makeEl("section", { bg: "rgb(255, 255, 255)", rect: { width: 600, height: 400, top: 50, left: 50 } });
+    panelEl.id = "card-panel";
+    bodyEl.appendChild(contentsWrap);
+    contentsWrap.appendChild(fullShell);
+    fullShell.appendChild(cardBand);
+    fullShell.appendChild(panelEl);
+
+    const mockDoc = {
+      documentElement: htmlEl,
+      body: bodyEl,
+      hidden: false,
+      createElement: (tag) => makeEl(tag),
+      querySelectorAll: () => [],
+      querySelector: (sel) => (sel === "#card-panel" ? panelEl : null),
+      getElementById: () => null,
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+    const mockWin = {
+      innerWidth: 1440,
+      innerHeight: 900,
+      getComputedStyle: (el) => el._computed,
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    };
+
+    const renderer = RendererEngine.createBackgroundRenderer({
+      document: mockDoc,
+      window: mockWin,
+      fetchMediaRecord: async (id) => ({
+        found: true,
+        record: { id, mediaType: "preset", gradient: "linear-gradient(#111,#222)" },
+        blob: null
+      }),
+      createObjectUrl: () => "blob:test"
+    });
+
+    // 1. Stickers-only on mode-a: no transparent html/body override, no gray tintEl dimmer, no cardBand translucency
+    await renderer.applySiteCustomizations({
+      enabled: true,
+      components: {
+        root_page: {
+          enabled: true,
+          mode: "mode-a",
+          tintOpacity: 50,
+          textContrastMode: "force-light",
+          softenOpaqueWrappers: true,
+          groups: [
+            { id: "st_1", layerRole: "sticker", activeMediaId: "preset-aurora", playlist: ["preset-aurora"], mediaZoom: 35, stickyPosition: false },
+            { id: "st_2", layerRole: "sticker", activeMediaId: "preset-midnight", playlist: ["preset-midnight"], mediaZoom: 30, stickyPosition: true }
+          ]
+        }
+      }
+    }, { extensionEnabled: true });
+
+    const rootWrap = bodyEl.children.find((c) => c.className === "chameleon-bg-layer-wrap");
+    const rootSticky = rootWrap.children.find((c) => c.className === "chameleon-bg-sticky-stage");
+    const rootTint = rootSticky.children.find((c) => c.className === "chameleon-bg-tint");
+    assert.strictEqual(htmlEl.style.getPropertyValue("background-color"), "", "Stickers-only must not strip html background");
+    assert.strictEqual(bodyEl.style.getPropertyValue("background-color"), "", "Stickers-only must not force body transparent");
+    assert.strictEqual(rootTint.style.getPropertyValue("background-color"), "transparent", "Stickers-only must not paint full-page gray dimmer");
+    assert.strictEqual(bodyEl.getAttribute("data-chameleon-text-contrast"), null, "Stickers-only must not apply page-wide text contrast");
+    assert.strictEqual(fullShell.style.getPropertyValue("background-color"), "transparent", "Full-viewport opaque shell still clears so stickers show");
+    assert.strictEqual(cardBand.style.getPropertyValue("background-color"), "", "Non-full-viewport section bands stay crisp in stickers-only mode");
+
+    // 2. Mixed Background + Sticker on mode-b: Background behind tintEl (z < 100), scrolling Sticker above sticky Background/dimmer
+    await renderer.applySiteCustomizations({
+      enabled: true,
+      components: {
+        "#card-panel": {
+          enabled: true,
+          mode: "mode-b",
+          tintOpacity: 35,
+          locator: { id: "#card-panel", fallbackSelector: "#card-panel" },
+          groups: [
+            { id: "st_scroll", layerRole: "sticker", activeMediaId: "preset-aurora", playlist: ["preset-aurora"], mediaZoom: 35, stickyPosition: false },
+            { id: "bg_sticky", layerRole: "background", activeMediaId: "preset-midnight", playlist: ["preset-midnight"], mediaZoom: 100, stickyPosition: true }
+          ]
+        }
+      }
+    }, { extensionEnabled: true });
+
+    const panelWrap = panelEl.children.find((c) => c.className === "chameleon-bg-layer-wrap");
+    const panelScroll = panelWrap.children.find((c) => c.className === "chameleon-bg-scroll-stage");
+    const panelSticky = panelWrap.children.find((c) => c.className === "chameleon-bg-sticky-stage");
+    const panelTint = panelSticky.children.find((c) => c.className === "chameleon-bg-tint");
+    const bgMedia = panelSticky.children.find((c) => c.className === "chameleon-bg-media");
+    const stickerMedia = panelScroll.children.find((c) => c.className === "chameleon-bg-media");
+    assert(panelTint.style.getPropertyValue("background-color").includes("0.35"), "Active Background enables reading dimmer");
+    assert.strictEqual(panelTint.style.getPropertyValue("z-index"), "100");
+    assert.strictEqual(bgMedia.style.getPropertyValue("z-index"), "0", "Background sits below reading dimmer");
+    assert.strictEqual(stickerMedia.style.getPropertyValue("z-index"), "200", "Sticker gets z-index >= 200");
+    assert.strictEqual(panelScroll.style.getPropertyValue("z-index"), "2", "Scrolling sticker stage stacks above sticky background stage");
+    assert.strictEqual(panelSticky.style.getPropertyValue("z-index"), "1");
+
+    const studioHtml = fs.readFileSync(path.join(__dirname, "..", "studio.html"), "utf8");
+    const studioJs = fs.readFileSync(path.join(__dirname, "..", "studio.js"), "utf8");
+    for (const id of [
+      "btnSetBackgroundLayer", "btnQuickAddSticker", "btnConvertLayerRole",
+      "previewLayerSelect", "stickerRoleHint", "btnPlaylistPrev", "btnPlaylistNext",
+      "btnEditActiveLayerMedia", "btnClearPickerSelection", "sliderPreviewOpacity",
+      "btnOpenMediaSettingsFromNote"
+    ]) {
+      assert(studioHtml.includes(`id="${id}"`), `Missing streamlined Studio UI element #${id}`);
+    }
+    assert(!/\.(?:innerHTML|outerHTML)\s*=|\.insertAdjacentHTML\s*\(/.test(studioJs), "studio.js keeps zero innerHTML/outerHTML/insertAdjacentHTML");
+
+    renderer.destroyAll();
+    return "Verified Background vs Sticker classification, stickers-only zero-gray-dimmer, layer stacking, and Studio UI elements";
+  });
+
+  await test("U53", "Studio UI overhaul: Outline/List switch, dual-column inspector, All Areas matching dock, compact Preview/3D DOM, dismissible Library banner", async () => {
+    const studioHtml = fs.readFileSync(path.join(__dirname, "..", "studio.html"), "utf8");
+    const studioCss = fs.readFileSync(path.join(__dirname, "..", "studio.css"), "utf8");
+    const studioJs = fs.readFileSync(path.join(__dirname, "..", "studio.js"), "utf8");
+
+    for (const id of [
+      "btnMapViewOutline", "btnMapViewList", "areasSettingsDock",
+      "areasCompatibilityLabel", "btnJumpToSiteMatching",
+      "libraryPreferencesBanner", "btnDismissLibraryPrefsNote",
+      "btnDontShowLibraryPrefsNote", "btnToggleLibraryPrefsNote"
+    ]) {
+      assert(studioHtml.includes(`id="${id}"`), `Missing Studio UI overhaul element #${id}`);
+    }
+    assert(studioHtml.includes('class="inspector-dual-grid"'), "Customize inspector uses dual-column grid layout");
+    assert(studioHtml.includes('class="preview-topbar"'), "Preview uses unified single-row topbar");
+    assert(studioHtml.includes('class="dom3d-header-title-row"'), "3D DOM View places stats inline beside heading");
+
+    const areasStart = studioHtml.indexOf('id="editorPanelAreas"');
+    const areasEnd = studioHtml.indexOf("</aside>", areasStart);
+    const areasHtml = studioHtml.slice(areasStart, areasEnd);
+    assert(areasHtml.includes('id="selectSiteMatchScope"') && areasHtml.includes('id="selectRenderMode"') && areasHtml.includes('id="chkSoftenWrappers"'),
+      "Site matching & section compatibility live inside All Areas rather than inside Sticker/Background look accordions");
+    assert(!studioHtml.includes("One local library shared by your enabled websites"), "Media Library removes redundant explanatory fluff subtitle");
+    assert(studioCss.includes(".inspector-dual-grid") && studioCss.includes("#viewLibrary .secondary-container"), "CSS defines dual-column inspector and full-width Library");
+    assert(studioJs.includes("setCenterMapViewMode") && studioJs.includes("syncLibraryPrefsBannerVisibility"), "studio.js wires outline switcher and dismissible Library notice");
+    assert(!/\.(?:innerHTML|outerHTML)\s*=|\.insertAdjacentHTML\s*\(/.test(studioJs), "studio.js keeps zero innerHTML/outerHTML/insertAdjacentHTML");
+
+    return "Verified Studio UI overhaul DOM structure, All Areas matching dock placement, Library dismissal, and zero innerHTML";
   });
 
   const failed = results.filter((r) => r.status === "FAIL");

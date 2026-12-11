@@ -237,11 +237,20 @@
 
   function isMediaAssignedToSite(siteConfig, mediaId) {
     if (!siteConfig || !mediaId || typeof mediaId !== "string") return false;
-    return Object.values(siteConfig.components || {}).some((component) =>
-      component && component.enabled !== false &&
-      (component.activeMediaId === mediaId ||
-        (Array.isArray(component.playlist) && component.playlist.includes(mediaId)))
-    );
+    return Object.values(siteConfig.components || {}).some((component) => {
+      if (!component || component.enabled === false) return false;
+      if (component.activeMediaId === mediaId ||
+        (Array.isArray(component.playlist) && component.playlist.includes(mediaId))) {
+        return true;
+      }
+      if (Array.isArray(component.groups)) {
+        return component.groups.some((grp) =>
+          grp && grp.enabled !== false &&
+          (grp.activeMediaId === mediaId || (Array.isArray(grp.playlist) && grp.playlist.includes(mediaId)))
+        );
+      }
+      return false;
+    });
   }
 
   const api = Object.freeze({

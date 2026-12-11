@@ -1689,6 +1689,19 @@ async function handleRuntimeMessage(message, sender) {
                 if (typeof mid === "string" && mid) allowedMediaIds.add(mid);
               }
             }
+            if (Array.isArray(comp.groups)) {
+              for (const grp of comp.groups) {
+                if (!grp || typeof grp !== "object") continue;
+                if (typeof grp.activeMediaId === "string" && grp.activeMediaId) {
+                  allowedMediaIds.add(grp.activeMediaId);
+                }
+                if (Array.isArray(grp.playlist)) {
+                  for (const mid of grp.playlist) {
+                    if (typeof mid === "string" && mid) allowedMediaIds.add(mid);
+                  }
+                }
+              }
+            }
           };
           for (const comp of Object.values(storedExact?.components || {})) collectMedia(comp);
           for (const comp of Object.values(resolvedSite?.siteConfig?.components || {})) collectMedia(comp);
@@ -1715,6 +1728,26 @@ async function handleRuntimeMessage(message, sender) {
                 if (mid === undefined || mid === null || mid === "") continue;
                 if (!isAllowedMediaId(mid)) {
                   throw new Error("Content scripts may only reference media already assigned to this site or built-in presets.");
+                }
+              }
+            }
+            if (comp.groups !== undefined && comp.groups !== null) {
+              if (!Array.isArray(comp.groups)) throw new Error("Invalid component media groups.");
+              for (const grp of comp.groups) {
+                if (!grp || typeof grp !== "object") continue;
+                if (grp.activeMediaId !== undefined && grp.activeMediaId !== null && grp.activeMediaId !== "") {
+                  if (!isAllowedMediaId(grp.activeMediaId)) {
+                    throw new Error("Content scripts may only reference media already assigned to this site or built-in presets.");
+                  }
+                }
+                if (grp.playlist !== undefined && grp.playlist !== null) {
+                  if (!Array.isArray(grp.playlist)) throw new Error("Invalid group playlist.");
+                  for (const mid of grp.playlist) {
+                    if (mid === undefined || mid === null || mid === "") continue;
+                    if (!isAllowedMediaId(mid)) {
+                      throw new Error("Content scripts may only reference media already assigned to this site or built-in presets.");
+                    }
+                  }
                 }
               }
             }

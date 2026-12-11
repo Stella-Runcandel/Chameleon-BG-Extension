@@ -38,6 +38,18 @@
       pointer-events: none !important; overflow: hidden !important; border-radius: inherit !important;
       margin: 0 !important; padding: 0 !important; border: none !important; box-sizing: border-box !important;
     }
+    .chameleon-bg-scroll-stage {
+      position: absolute !important; top: 0 !important; left: 0 !important;
+      width: 100% !important; height: 100% !important;
+      pointer-events: none !important; overflow: hidden !important; border-radius: inherit !important;
+      margin: 0 !important; padding: 0 !important; border: none !important; box-sizing: border-box !important;
+    }
+    .chameleon-bg-scroll-wrap {
+      position: absolute !important; top: 0 !important; left: 0 !important;
+      width: 100% !important; height: 100% !important;
+      pointer-events: none !important; z-index: -1 !important; overflow: clip !important;
+      margin: 0 !important; padding: 0 !important; border: none !important; box-sizing: border-box !important;
+    }
     .chameleon-bg-layer-wrap[data-chameleon-mode="mode-a"] {
       position: fixed !important; top: 0 !important; left: 0 !important;
       width: 100vw !important; height: 100vh !important; border-radius: 0 !important;
@@ -298,6 +310,7 @@
     const originalStylesMap = new Map();
     const restorationConflicts = [];
     const activeLayers = new Map();
+    const hostContainers = new Map();
     const urlToConsumers = new Map();
     const ownerToUrl = new Map();
     const componentResolutionStatus = new Map();
@@ -612,9 +625,25 @@
     }
 
     function syncLayerGeometry(layer) {
-      if (!layer || !layer.targetEl || !layer.wrapEl || layer.mode !== "mode-b") return;
+      if (!layer || !layer.targetEl) return;
       const ownerWin = layer.ownerWin || win;
+      const ownerDoc = layer.ownerDoc || doc;
       const viewportH = Math.max(120, Number(ownerWin?.innerHeight) || 900);
+
+      if (layer.mode === "mode-a") {
+        if (layer.scrollWrapEl && ownerDoc?.body) {
+          layer.scrollWrapEl.style.setProperty("height", "0px", "important");
+          const docScrollH = Math.max(
+            Number(ownerDoc.documentElement?.scrollHeight) || 0,
+            Number(ownerDoc.body?.scrollHeight) || 0,
+            viewportH
+          );
+          layer.scrollWrapEl.style.setProperty("height", `${docScrollH}px`, "important");
+        }
+        return;
+      }
+
+      if (!layer.wrapEl || layer.mode !== "mode-b") return;
 
       // Collapse wrapEl height before reading scrollHeight so our own layer never inflates scrollHeight
       layer.wrapEl.style.setProperty("height", "0px", "important");
@@ -681,8 +710,8 @@
               layer.isIntersecting !== false && layer.config?.videoPaused !== true && !layer.waitingAtEndForRotation
             ).slice(0, maxVideos);
             const eligibleSet = new Set(eligibleLayers);
-            // Only one eligible layer may be audible. Others remain muted even if their
-            // component preferences request sound, preventing overlapping background audio.
+            // Pick primary audible owner for cross-tab focus arbitration; within the same tab, mixed audio is enabled by default.
+            const mixedAudio = globalSettings.mixedAudio !== false;
             const audibleCandidates = eligibleLayers.filter((layer) =>
               layer.config?.videoMuted === false && Number(layer.config?.videoVolume ?? 35) > 0 && !layer.audioPlaybackBlocked
             );
@@ -702,7 +731,9 @@
                 videoPlaybackManager.setVideoEligibility(layer.compId, eligibleToPlay, { apply: false });
               }
               const wantsAudio = layer.config?.videoMuted === false && Number(layer.config?.videoVolume ?? 35) > 0;
-              const isAudibleOwner = layer.compId === audibleOwnerCompId && wantsAudio;
+              const isAudible = mixedAudio
+                ? (wantsAudio && !layer.audioPlaybackBlocked)
+                : (layer.compId === audibleOwnerCompId && wantsAudio);
               const volume = Math.max(0, Math.min(1, finiteNum(layer.config?.videoVolume, 35) / 100));
 
               if (!eligibleToPlay) {
@@ -738,7 +769,7 @@
               }
 
               layer.videoEl.volume = volume;
-              layer.videoEl.muted = !isAudibleOwner;
+              layer.videoEl.muted = !isAudible;
               layer.videoState = "active";
 
               if (layer.videoEl.paused) {
@@ -765,7 +796,7 @@
                   // Never bypass autoplay policy. If audible playback is rejected,
                   // fall back to muted playback and suppress repeated attempts until
                   // the user changes the audio preference.
-                  if (isAudibleOwner) {
+                  if (isAudible) {
                     layer.audioPlaybackBlocked = true;
                     layer.videoEl.muted = true;
                     if (videoPlaybackManager) {
@@ -794,7 +825,7 @@
                     if (layer.videoState !== "disposed") layer.videoState = "paused";
                   }
                 }
-              } else if (!isAudibleOwner) {
+              } else if (!isAudible) {
                 layer.videoEl.muted = true;
               }
             }
@@ -976,6 +1007,41 @@
     // =======================================================================
     // 6. LAYER CREATION, STYLING & 3-MODE RENDERING
     // =======================================================================
+    function classifyGroupRole(group) {
+      if (typeof globalScope.ChameleonStorageService?.classifyLayerRole === "function") {
+        return globalScope.ChameleonStorageService.classifyLayerRole(group);
+      }
+      if (!group || typeof group !== "object") return "background";
+      if (group.layerRole === "sticker") return "sticker";
+      const zoom = Number(group.mediaZoom ?? 100);
+      return (Number.isFinite(zoom) && zoom < 100) ? "sticker" : "background";
+    }
+
+    function getEffectiveGroups(compCfg) {
+      if (!compCfg || typeof compCfg !== "object") return [];
+      if (typeof globalScope.ChameleonStorageService?.getComponentGroups === "function") {
+        return globalScope.ChameleonStorageService.getComponentGroups(compCfg);
+      }
+      if (Array.isArray(compCfg.groups) && compCfg.groups.length > 0) {
+        return compCfg.groups.filter((g) => g && typeof g === "object");
+      }
+      const pl = getEffectivePlaylist(compCfg);
+      if (pl.length === 0) return [];
+      const zoom = Number(compCfg.mediaZoom ?? 100);
+      const role = classifyGroupRole({ ...compCfg, mediaZoom: zoom });
+      return [{
+        ...compCfg,
+        id: "grp_primary",
+        name: role === "sticker" ? "Sticker 1" : "Background",
+        layerRole: role,
+        enabled: true,
+        playlist: pl,
+        stickyPosition: typeof compCfg.stickyPosition === "boolean"
+          ? compCfg.stickyPosition
+          : (role === "background")
+      }];
+    }
+
     async function applySiteCustomizations(siteConfig, settings = {}, selectionEngine = null) {
       const runToken = ++applyRunToken;
       globalSettings = { ...globalSettings, ...settings };
@@ -994,64 +1060,104 @@
       ensureSharedObservers();
 
       const componentsMap = siteConfig.components || {};
-      const desiredIds = new Set(Object.keys(componentsMap));
+      const desiredLayerKeys = new Set();
+      const plannedEntries = [];
 
-      for (const existingId of Array.from(activeLayers.keys())) {
-        const cfg = componentsMap[existingId];
-        if (!desiredIds.has(existingId) || !cfg || cfg.enabled === false || getEffectivePlaylist(cfg).length === 0) {
-          removeLayer(existingId);
+      for (const [compId, compCfg] of Object.entries(componentsMap)) {
+        if (!compCfg || compCfg.enabled === false) continue;
+        const groups = getEffectiveGroups(compCfg).filter((g) => g.enabled !== false && getEffectivePlaylist(g).length > 0);
+        if (groups.length === 0) continue;
+        const hostHasBackground = groups.some((g) => classifyGroupRole(g) === "background");
+        const primaryBgIdx = hostHasBackground
+          ? Math.max(0, groups.findIndex((g) => classifyGroupRole(g) === "background"))
+          : 0;
+        let bgOrder = 0;
+        let stickerOrder = 0;
+        groups.forEach((grp, idx) => {
+          const layerKey = idx === 0 ? compId : `${compId}::${grp.id || idx}`;
+          const role = classifyGroupRole(grp);
+          const stackZ = role === "background" ? (bgOrder++) : (200 + (stickerOrder++));
+          desiredLayerKeys.add(layerKey);
+          plannedEntries.push({
+            compId,
+            compCfg,
+            grp,
+            idx,
+            layerKey,
+            role,
+            stackZ,
+            hostHasBackground,
+            isPrimaryGroup: idx === primaryBgIdx
+          });
+        });
+      }
+
+      for (const existingKey of Array.from(activeLayers.keys())) {
+        if (!desiredLayerKeys.has(existingKey)) {
+          removeLayer(existingKey);
         }
       }
 
-      for (const [compId, compCfg] of Object.entries(componentsMap)) {
+      const resolvedByComp = new Map();
+      for (const entry of plannedEntries) {
         if (runToken !== applyRunToken) return getDiagnostics();
-        if (!compCfg || compCfg.enabled === false) continue;
-        const playlist = getEffectivePlaylist(compCfg);
-        if (playlist.length === 0) {
-          removeLayer(compId);
-          continue;
-        }
+        const { compId, compCfg, grp, idx, layerKey, role, stackZ, hostHasBackground, isPrimaryGroup } = entry;
 
-        const locator = compCfg.locator || {
-          id: compId,
-          isWholePage: compId === "root_page" || compId === "body",
-          label: compCfg.friendlyName || (compId === "root_page" ? "Entire Website" : "Page Area"),
-          fallbackSelector: compId === "root_page" ? "body" : compId
-        };
+        let resolution = resolvedByComp.get(compId);
+        if (!resolution) {
+          const locator = compCfg.locator || {
+            id: compId,
+            isWholePage: compId === "root_page" || compId === "body",
+            label: compCfg.friendlyName || (compId === "root_page" ? "Entire Website" : "Page Area"),
+            fallbackSelector: compId === "root_page" ? "body" : compId
+          };
 
-        let resolution;
-        if (selectionEngine && typeof selectionEngine.resolveComponentLocator === "function") {
-          resolution = selectionEngine.resolveComponentLocator(locator, doc, win);
-        } else {
-          let matchedEl = null;
-          if (compId === "root_page" || compId === "body" || locator.isWholePage) {
-            matchedEl = doc.body;
+          if (selectionEngine && typeof selectionEngine.resolveComponentLocator === "function") {
+            resolution = selectionEngine.resolveComponentLocator(locator, doc, win);
           } else {
-            try {
-              matchedEl = doc.querySelector(locator.fallbackSelector || compId);
-            } catch (_) {
-              matchedEl = null;
+            let matchedEl = null;
+            if (compId === "root_page" || compId === "body" || locator.isWholePage) {
+              matchedEl = doc.body;
+            } else {
+              try {
+                matchedEl = doc.querySelector(locator.fallbackSelector || compId);
+              } catch (_) {
+                matchedEl = null;
+              }
             }
+            resolution = matchedEl
+              ? { status: "matched", element: matchedEl, score: 100, reason: "Direct match" }
+              : { status: "missing", element: null, score: 0, reason: "Could not locate element." };
           }
-          resolution = matchedEl
-            ? { status: "matched", element: matchedEl, score: 100, reason: "Direct match" }
-            : { status: "missing", element: null, score: 0, reason: "Could not locate element." };
-        }
+          resolvedByComp.set(compId, resolution);
 
-        componentResolutionStatus.set(compId, {
-          id: compId,
-          label: compCfg.friendlyName || locator.label || compId,
-          status: resolution.status,
-          score: resolution.score,
-          reason: resolution.reason
-        });
+          componentResolutionStatus.set(compId, {
+            id: compId,
+            label: compCfg.friendlyName || locator.label || compId,
+            status: resolution.status,
+            score: resolution.score,
+            reason: resolution.reason
+          });
+        }
 
         if (resolution.status !== "matched" || !resolution.element) {
-          removeLayer(compId);
+          removeLayer(layerKey);
           continue;
         }
 
-        await renderComponentLayer(compId, resolution.element, compCfg, selectionEngine, runToken);
+        const mergedGroupCfg = {
+          ...compCfg,
+          ...grp,
+          _hostCompId: compId,
+          _groupId: grp.id || `grp_${idx + 1}`,
+          _groupIndex: idx,
+          _layerKey: layerKey,
+          _layerRole: role || classifyGroupRole(grp),
+          _stackZ: Number.isFinite(stackZ) ? stackZ : idx,
+          _hostHasBackground: Boolean(hostHasBackground),
+          _isPrimaryGroup: isPrimaryGroup !== undefined ? isPrimaryGroup : (idx === 0)
+        };
+        await renderComponentLayer(layerKey, resolution.element, mergedGroupCfg, selectionEngine, runToken);
         if (runToken !== applyRunToken) return getDiagnostics();
       }
 
@@ -1097,6 +1203,7 @@
     }
 
     async function renderComponentLayer(compId, targetEl, compCfg, selectionEngine, expectedRunToken = null) {
+      const hostCompId = compCfg._hostCompId || compId;
       const ownerDoc = targetEl.ownerDocument || doc;
       const ownerWin = ownerDoc.defaultView || win;
       ensureFrameStylesheet(ownerDoc);
@@ -1106,9 +1213,9 @@
         : { suitable: true, recommendedMode: targetEl === doc.body ? "mode-a" : "mode-b" };
 
       if (!suitability.suitable) {
-        componentResolutionStatus.set(compId, {
-          id: compId,
-          label: compCfg.friendlyName || compId,
+        componentResolutionStatus.set(hostCompId, {
+          id: hostCompId,
+          label: compCfg.friendlyName || hostCompId,
           status: "unsupported",
           reason: suitability.reason || "Element cannot safely host a background."
         });
@@ -1119,7 +1226,8 @@
       const mode = compCfg.renderModeOverride || suitability.recommendedMode || (targetEl === doc.body ? "mode-a" : "mode-b");
       let layer = activeLayers.get(compId);
 
-      if (layer && (layer.targetEl !== targetEl || layer.requestedMode !== mode || (layer.wrapEl && !targetEl.contains(layer.wrapEl)))) {
+      const stickyChanged = layer && Boolean(layer.config?.stickyPosition === true) !== Boolean(compCfg.stickyPosition === true);
+      if (layer && (layer.targetEl !== targetEl || layer.requestedMode !== mode || (layer.wrapEl && !targetEl.contains(layer.wrapEl)) || stickyChanged)) {
         removeLayer(compId);
         layer = null;
       }
@@ -1133,6 +1241,10 @@
           Number(layer.config?.videoAudioRequestedAt || 0) !== Number(compCfg.videoAudioRequestedAt || 0);
         if (audioPreferenceChanged) layer.audioPlaybackBlocked = false;
         layer.config = compCfg;
+        layer.groupIndex = Number(compCfg._groupIndex || 0);
+        layer.layerRole = compCfg._layerRole || classifyGroupRole(compCfg);
+        layer.stackZ = Number.isFinite(compCfg._stackZ) ? compCfg._stackZ : layer.groupIndex;
+        layer.isPrimaryGroup = compCfg._isPrimaryGroup !== false;
         if (layer.videoEl && videoPlaybackManager) {
           videoPlaybackManager.registerVideo(compId, layer.videoEl, {
             ...compCfg,
@@ -1210,9 +1322,124 @@
       applyVisualAdjustments(layer);
     }
 
+    function getOrCreateHostContainer(hostCompId, targetEl, ownerDoc, ownerWin, mode) {
+      let host = hostContainers.get(hostCompId);
+      if (host && (host.targetEl !== targetEl || host.mode !== mode || (host.wrapEl && !targetEl.contains(host.wrapEl)))) {
+        host = null;
+      }
+      if (host) return host;
+
+      host = {
+        hostCompId,
+        targetEl,
+        ownerDoc,
+        ownerWin,
+        mode,
+        wrapEl: null,
+        stageEl: null,
+        scrollStageEl: null,
+        scrollWrapEl: null,
+        tintEl: null,
+        childLayerKeys: new Set()
+      };
+
+      if (mode === "mode-a" || mode === "mode-b") {
+        const wrapEl = ownerDoc.createElement("div");
+        wrapEl.className = "chameleon-bg-layer-wrap";
+        wrapEl.setAttribute("data-chameleon-owned", "true");
+        wrapEl.setAttribute("data-chameleon-mode", mode);
+        wrapEl.setAttribute("data-chameleon-comp-id", hostCompId);
+
+        const scrollStageEl = ownerDoc.createElement("div");
+        scrollStageEl.className = "chameleon-bg-scroll-stage";
+        scrollStageEl.setAttribute("data-chameleon-owned", "true");
+        wrapEl.appendChild(scrollStageEl);
+
+        const stageEl = ownerDoc.createElement("div");
+        stageEl.className = "chameleon-bg-sticky-stage";
+        stageEl.setAttribute("data-chameleon-owned", "true");
+
+        const tintEl = ownerDoc.createElement("div");
+        tintEl.className = "chameleon-bg-tint";
+        tintEl.setAttribute("data-chameleon-owned", "true");
+        stageEl.appendChild(tintEl);
+        wrapEl.appendChild(stageEl);
+
+        if (mode === "mode-b") {
+          targetEl.appendChild(wrapEl);
+        } else {
+          targetEl.insertBefore(wrapEl, targetEl.firstChild);
+        }
+        host.wrapEl = wrapEl;
+        host.stageEl = stageEl;
+        host.scrollStageEl = scrollStageEl;
+        host.tintEl = tintEl;
+
+        if (sharedIntersectionObserver) {
+          try { sharedIntersectionObserver.observe(targetEl); } catch (_) {}
+        }
+        if (sharedResizeObserver && mode === "mode-b") {
+          try { sharedResizeObserver.observe(targetEl); } catch (_) {}
+        }
+      }
+
+      hostContainers.set(hostCompId, host);
+      return host;
+    }
+
+    function ensureModeAScrollWrap(layer) {
+      const host = layer?.host;
+      if (!host || host.mode !== "mode-a" || !host.targetEl) return null;
+      if (host.scrollWrapEl && host.targetEl.contains(host.scrollWrapEl)) {
+        return host.scrollWrapEl;
+      }
+      const ownerDoc = host.ownerDoc || doc;
+      const scrollWrapEl = ownerDoc.createElement("div");
+      scrollWrapEl.className = "chameleon-bg-scroll-wrap";
+      scrollWrapEl.setAttribute("data-chameleon-owned", "true");
+      scrollWrapEl.setAttribute("data-chameleon-comp-id", host.hostCompId);
+      if (host.wrapEl && host.wrapEl.nextSibling) {
+        host.targetEl.insertBefore(scrollWrapEl, host.wrapEl.nextSibling);
+      } else {
+        host.targetEl.insertBefore(scrollWrapEl, host.targetEl.firstChild);
+      }
+      host.scrollWrapEl = scrollWrapEl;
+      layer.scrollWrapEl = scrollWrapEl;
+      syncLayerGeometry(layer);
+      return scrollWrapEl;
+    }
+
+    function mountMediaElementToStage(layer, mediaEl) {
+      const isSticky = layer?.config?.stickyPosition === true;
+      if (!isSticky) {
+        if (layer.mode === "mode-a") {
+          const scrollWrap = ensureModeAScrollWrap(layer);
+          if (scrollWrap) {
+            scrollWrap.appendChild(mediaEl);
+            return;
+          }
+        } else if (layer.scrollStageEl) {
+          layer.scrollStageEl.appendChild(mediaEl);
+          return;
+        }
+      }
+      (layer.stageEl || layer.wrapEl).insertBefore(mediaEl, layer.tintEl);
+    }
+
     function createLayerStructure(compId, targetEl, ownerDoc, ownerWin, mode, compCfg) {
+      const hostCompId = compCfg?._hostCompId || compId;
+      const host = getOrCreateHostContainer(hostCompId, targetEl, ownerDoc, ownerWin, mode);
+      host.childLayerKeys.add(compId);
+
       const layer = {
         compId,
+        hostCompId,
+        host,
+        groupId: compCfg?._groupId || "grp_primary",
+        groupIndex: Number(compCfg?._groupIndex || 0),
+        layerRole: compCfg?._layerRole || classifyGroupRole(compCfg),
+        stackZ: Number.isFinite(compCfg?._stackZ) ? compCfg._stackZ : Number(compCfg?._groupIndex || 0),
+        isPrimaryGroup: compCfg?._isPrimaryGroup !== false,
         ownerKey: `layer:${compId}`,
         targetEl,
         ownerDoc,
@@ -1220,10 +1447,13 @@
         requestedMode: mode,
         mode,
         config: compCfg,
-        wrapEl: null,
+        wrapEl: host.wrapEl,
+        stageEl: host.stageEl,
+        scrollStageEl: host.scrollStageEl,
+        scrollWrapEl: host.scrollWrapEl,
         mediaEl: null,
         videoEl: null,
-        tintEl: null,
+        tintEl: host.tintEl,
         activeMediaId: null,
         mediaType: null,
         objectUrl: null,
@@ -1262,40 +1492,6 @@
         winResizeHandler: null
       };
 
-      if (mode === "mode-a" || mode === "mode-b") {
-        const wrapEl = ownerDoc.createElement("div");
-        wrapEl.className = "chameleon-bg-layer-wrap";
-        wrapEl.setAttribute("data-chameleon-owned", "true");
-        wrapEl.setAttribute("data-chameleon-mode", mode);
-        wrapEl.setAttribute("data-chameleon-comp-id", compId);
-
-        const stageEl = ownerDoc.createElement("div");
-        stageEl.className = "chameleon-bg-sticky-stage";
-        stageEl.setAttribute("data-chameleon-owned", "true");
-
-        const tintEl = ownerDoc.createElement("div");
-        tintEl.className = "chameleon-bg-tint";
-        tintEl.setAttribute("data-chameleon-owned", "true");
-        stageEl.appendChild(tintEl);
-        wrapEl.appendChild(stageEl);
-
-        if (mode === "mode-b") {
-          targetEl.appendChild(wrapEl);
-        } else {
-          targetEl.insertBefore(wrapEl, targetEl.firstChild);
-        }
-        layer.wrapEl = wrapEl;
-        layer.stageEl = stageEl;
-        layer.tintEl = tintEl;
-
-        if (sharedIntersectionObserver) {
-          try { sharedIntersectionObserver.observe(targetEl); } catch (_) {}
-        }
-        if (sharedResizeObserver && mode === "mode-b") {
-          try { sharedResizeObserver.observe(targetEl); } catch (_) {}
-        }
-      }
-
       return layer;
     }
 
@@ -1322,7 +1518,16 @@
       "dialog", "alertdialog", "navigation", "banner", "contentinfo", "menu", "listbox"
     ]);
 
-    function applySoftenedShellStyles(el, meta, backdropBlurPx, ownerWin, compId) {
+    function applySoftenedShellStyles(el, meta, backdropBlurPx, ownerWin, compId, hostHasBackground = true) {
+      if (!hostHasBackground) {
+        if (meta.isFullViewport) {
+          setRecordedInlineStyle(el, "background-color", "transparent", "important", compId);
+        } else {
+          restoreElementInlineStyles(el, compId);
+        }
+        restoreElementInlineStyleProperty(el, "backdrop-filter", compId);
+        return;
+      }
       const bgVal = meta.isFullViewport
         ? (backdropBlurPx > 0 ? `rgba(${meta.r}, ${meta.g}, ${meta.b}, 0.18)` : "transparent")
         : `rgba(${meta.r}, ${meta.g}, ${meta.b}, ${backdropBlurPx > 0 ? 0.4 : 0.26})`;
@@ -1335,13 +1540,16 @@
     }
 
     function softenLayoutShellWrappers(layer) {
-      const { compId, targetEl, ownerDoc, ownerWin, mode, config } = layer;
+      const { compId, hostCompId, targetEl, ownerDoc, ownerWin, mode, config } = layer;
+      const styleOwnerId = hostCompId || compId;
       if (!targetEl || !ownerWin || typeof ownerWin.getComputedStyle !== "function") return;
       if (!layer.softenedShellMeta) layer.softenedShellMeta = new Map();
 
+      const hostHasBackground = config?._hostHasBackground !== false;
       if (config.softenOpaqueWrappers === false) {
         clearHydrationSoftenTimer(layer);
         for (const anc of layer.softenedAncestors || []) {
+          restoreElementInlineStyles(anc, styleOwnerId);
           restoreElementInlineStyles(anc, compId);
         }
         layer.softenedAncestors = [];
@@ -1349,22 +1557,32 @@
         return;
       }
 
-      const backdropBlurPx = Math.max(0, Math.min(24, finiteNum(config.backdropBlurPx, 0)));
+      const backdropBlurPx = hostHasBackground
+        ? Math.max(0, Math.min(24, finiteNum(config.backdropBlurPx, 0)))
+        : 0;
       const vw = Math.max(ownerWin.innerWidth || 1024, 1);
       const vh = Math.max(ownerWin.innerHeight || 768, 1);
       const rootContainer = mode === "mode-a" ? (ownerDoc.body || targetEl) : targetEl;
       const rootRect = typeof rootContainer.getBoundingClientRect === "function" ? rootContainer.getBoundingClientRect() : null;
       const containerW = Math.max(rootRect && rootRect.width > 0 ? rootRect.width : vw, 1);
 
-      // Refresh already-softened shells first so live backdropBlurPx updates apply immediately
+      // Refresh already-softened shells first so live backdropBlurPx or sticker-only updates apply immediately
       const retained = [];
+      let fullViewportFallbackMeta = null;
       for (const el of layer.softenedAncestors || []) {
         if (!el || el.isConnected === false) {
           layer.softenedShellMeta.delete(el);
           continue;
         }
         const meta = layer.softenedShellMeta.get(el);
-        if (meta) applySoftenedShellStyles(el, meta, backdropBlurPx, ownerWin, compId);
+        if (meta) {
+          applySoftenedShellStyles(el, meta, backdropBlurPx, ownerWin, styleOwnerId, hostHasBackground);
+          if (!hostHasBackground && !meta.isFullViewport) {
+            layer.softenedShellMeta.delete(el);
+            continue;
+          }
+          if (meta.isFullViewport && !fullViewportFallbackMeta) fullViewportFallbackMeta = meta;
+        }
         retained.push(el);
       }
       layer.softenedAncestors = retained;
@@ -1388,27 +1606,31 @@
         const role = typeof el.getAttribute === "function" ? String(el.getAttribute("role") || "").toLowerCase() : "";
         if (role && SKIP_SHELL_ROLES.has(role)) continue;
 
-        const rect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
-        if (!rect || rect.width < containerW * 0.78 || rect.height < 200) continue;
-
         let cs = null;
         try { cs = ownerWin.getComputedStyle(el); } catch (_) {}
         if (!cs) continue;
-        if (cs.position === "fixed" || cs.position === "sticky") continue;
+        const isDisplayContents = cs.display === "contents";
+        if (!isDisplayContents) {
+          const rect = typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+          if (!rect || rect.width < containerW * 0.78 || rect.height < 200) continue;
+          if (cs.position === "fixed" || cs.position === "sticky") continue;
 
-        if (!layer.softenedShellMeta.has(el)) {
-          const parsedBg = parseCssColorToRgba(cs.backgroundColor);
-          const hasBgImg = Boolean(cs.backgroundImage && cs.backgroundImage !== "none");
-          if (parsedBg && parsedBg.a > 0.88 && !hasBgImg) {
-            const meta = {
-              r: Math.round(parsedBg.r),
-              g: Math.round(parsedBg.g),
-              b: Math.round(parsedBg.b),
-              isFullViewport: rect.height >= vh * 0.75
-            };
-            layer.softenedShellMeta.set(el, meta);
-            layer.softenedAncestors.push(el);
-            applySoftenedShellStyles(el, meta, backdropBlurPx, ownerWin, compId);
+          const isFullViewport = rect.height >= vh * 0.75;
+          if (!layer.softenedShellMeta.has(el) && (hostHasBackground || isFullViewport)) {
+            const parsedBg = parseCssColorToRgba(cs.backgroundColor);
+            const hasBgImg = Boolean(cs.backgroundImage && cs.backgroundImage !== "none");
+            if (parsedBg && parsedBg.a > 0.88 && !hasBgImg) {
+              const meta = {
+                r: Math.round(parsedBg.r),
+                g: Math.round(parsedBg.g),
+                b: Math.round(parsedBg.b),
+                isFullViewport
+              };
+              layer.softenedShellMeta.set(el, meta);
+              layer.softenedAncestors.push(el);
+              applySoftenedShellStyles(el, meta, backdropBlurPx, ownerWin, styleOwnerId, hostHasBackground);
+              if (isFullViewport && !fullViewportFallbackMeta) fullViewportFallbackMeta = meta;
+            }
           }
         }
 
@@ -1416,6 +1638,20 @@
           for (const child of el.children || []) {
             queue.push({ el: child, depth: depth + 1 });
           }
+        }
+      }
+
+      if (!hostHasBackground && mode === "mode-a" && fullViewportFallbackMeta && ownerDoc.body) {
+        const bodyBg = parseCssColorToRgba(ownerWin.getComputedStyle(ownerDoc.body).backgroundColor);
+        const docBg = ownerDoc.documentElement ? parseCssColorToRgba(ownerWin.getComputedStyle(ownerDoc.documentElement).backgroundColor) : null;
+        if ((!bodyBg || bodyBg.a <= 0.05) && (!docBg || docBg.a <= 0.05)) {
+          setRecordedInlineStyle(
+            ownerDoc.body,
+            "background-color",
+            `rgb(${fullViewportFallbackMeta.r}, ${fullViewportFallbackMeta.g}, ${fullViewportFallbackMeta.b})`,
+            "important",
+            styleOwnerId
+          );
         }
       }
     }
@@ -1442,8 +1678,10 @@
     }
 
     function configureHostElementForMode(layer) {
-      const { compId, targetEl, ownerDoc, ownerWin, mode } = layer;
+      const { compId, hostCompId, targetEl, ownerDoc, ownerWin, mode, config } = layer;
+      const styleOwnerId = hostCompId || compId;
       if (!targetEl) return;
+      const hostHasBackground = config?._hostHasBackground !== false;
 
       if (!layer.baseSurfaceRgb && ownerWin && typeof ownerWin.getComputedStyle === "function") {
         try {
@@ -1458,21 +1696,32 @@
       }
 
       if (mode === "mode-a") {
-        setRecordedInlineStyle(ownerDoc.documentElement, "background-color", "transparent", "important", compId);
-        setRecordedInlineStyle(ownerDoc.body, "background-color", "transparent", "important", compId);
-        setRecordedInlineStyle(ownerDoc.body, "isolation", "isolate", "important", compId);
-        softenLayoutShellWrappers(layer);
-        scheduleHydrationSoftenPass(layer);
+        if (hostHasBackground) {
+          setRecordedInlineStyle(ownerDoc.documentElement, "background-color", "transparent", "important", styleOwnerId);
+          setRecordedInlineStyle(ownerDoc.body, "background-color", "transparent", "important", styleOwnerId);
+        } else {
+          restoreElementInlineStyleProperty(ownerDoc.documentElement, "background-color", styleOwnerId);
+          restoreElementInlineStyleProperty(ownerDoc.body, "background-color", styleOwnerId);
+          restoreElementInlineStyleProperty(ownerDoc.documentElement, "background-color", compId);
+          restoreElementInlineStyleProperty(ownerDoc.body, "background-color", compId);
+        }
+        setRecordedInlineStyle(ownerDoc.body, "isolation", "isolate", "important", styleOwnerId);
+        if (layer.isPrimaryGroup !== false) {
+          softenLayoutShellWrappers(layer);
+          scheduleHydrationSoftenPass(layer);
+        }
       } else if (mode === "mode-b") {
         const computed = ownerWin.getComputedStyle(targetEl);
         if (computed.position === "static") {
-          setRecordedInlineStyle(targetEl, "position", "relative", "important", compId);
+          setRecordedInlineStyle(targetEl, "position", "relative", "important", styleOwnerId);
         }
         if (computed.isolation !== "isolate") {
-          setRecordedInlineStyle(targetEl, "isolation", "isolate", "important", compId);
+          setRecordedInlineStyle(targetEl, "isolation", "isolate", "important", styleOwnerId);
         }
-        softenLayoutShellWrappers(layer);
-        scheduleHydrationSoftenPass(layer);
+        if (layer.isPrimaryGroup !== false) {
+          softenLayoutShellWrappers(layer);
+          scheduleHydrationSoftenPass(layer);
+        }
         syncLayerGeometry(layer);
         if (!layer.scrollSyncHandler && typeof targetEl.addEventListener === "function") {
           layer.scrollSyncHandler = () => {
@@ -1741,7 +1990,7 @@
           });
         };
 
-        (layer.stageEl || layer.wrapEl).insertBefore(videoEl, layer.tintEl);
+        mountMediaElementToStage(layer, videoEl);
         layer.mediaEl = videoEl;
         layer.videoEl = videoEl;
         if (videoPlaybackManager) {
@@ -2032,7 +2281,7 @@
         }
 
         layer.videoState = "paused";
-        (layer.stageEl || layer.wrapEl).insertBefore(divEl, layer.tintEl);
+        mountMediaElementToStage(layer, divEl);
         layer.mediaEl = divEl;
         layer.videoEl = null;
       }
@@ -2408,10 +2657,13 @@
       const tintColor = cfg.tintColor || "#0f172a";
       const fitMode = ALLOWED_FIT_MODES.has(cfg.fitMode) ? cfg.fitMode : "cover";
       const framing = globalScope.ChameleonStorageService?.normalizeMediaFraming(cfg) || { zoom: 100, x: 50, y: 50 };
+      const effectiveFitMode = (framing.zoom < 100 && fitMode === "cover") ? "contain" : fitMode;
+      const rotationDeg = Math.max(-180, Math.min(180, finiteNum(cfg.rotationDeg, 0)));
+      const scaleFactor = framing.zoom <= 0 ? 0.002 : (framing.zoom / 100);
       const framingPosition = `${framing.x}% ${framing.y}%`;
-      const cssBgSize = fitMode === "repeat"
+      const cssBgSize = effectiveFitMode === "repeat"
         ? "280px auto"
-        : (fitMode === "fill" ? "100% 100%" : (fitMode === "none" ? "auto" : (fitMode === "scale-down" ? "contain" : fitMode)));
+        : (effectiveFitMode === "fill" ? "100% 100%" : (effectiveFitMode === "none" ? "auto" : (effectiveFitMode === "scale-down" ? "contain" : effectiveFitMode)));
 
       const filterParts = [];
       if (brightness !== 100) filterParts.push(`brightness(${brightness}%)`);
@@ -2421,9 +2673,9 @@
       const filterString = filterParts.length > 0 ? filterParts.join(" ") : "none";
 
       if (layer.mode === "mode-c") {
-        setRecordedInlineStyle(layer.targetEl, "background-size", fitMode === "repeat" ? "280px auto" : (framing.zoom === 100 ? cssBgSize : `${framing.zoom}% auto`), "important", layer.compId);
-        setRecordedInlineStyle(layer.targetEl, "background-repeat", fitMode === "repeat" ? "repeat" : "no-repeat", "important", layer.compId);
-        setRecordedInlineStyle(layer.targetEl, "background-position", framingPosition, "important", layer.compId);
+        setRecordedInlineStyle(layer.targetEl, "background-size", effectiveFitMode === "repeat" ? "280px auto" : (framing.zoom === 100 ? cssBgSize : `${framing.zoom}% auto`), "important", layer.hostCompId || layer.compId);
+        setRecordedInlineStyle(layer.targetEl, "background-repeat", effectiveFitMode === "repeat" ? "repeat" : "no-repeat", "important", layer.hostCompId || layer.compId);
+        setRecordedInlineStyle(layer.targetEl, "background-position", framingPosition, "important", layer.hostCompId || layer.compId);
         return;
       }
 
@@ -2431,14 +2683,18 @@
         layer.mediaEl.style.setProperty("opacity", String(opacity), "important");
         layer.mediaEl.style.setProperty("filter", filterString, "important");
         layer.mediaEl.style.setProperty("transform-origin", framingPosition, "important");
-        layer.mediaEl.style.setProperty("transform", `scale(${framing.zoom / 100})`, "important");
+        const transformStr = rotationDeg !== 0
+          ? `scale(${scaleFactor}) rotate(${rotationDeg}deg)`
+          : `scale(${scaleFactor})`;
+        layer.mediaEl.style.setProperty("transform", transformStr, "important");
+        layer.mediaEl.style.setProperty("z-index", String(layer.stackZ ?? layer.groupIndex ?? 0), "important");
 
         if (layer.mediaEl.tagName === "VIDEO") {
-          layer.mediaEl.style.setProperty("object-fit", fitMode === "repeat" ? "cover" : fitMode, "important");
+          layer.mediaEl.style.setProperty("object-fit", effectiveFitMode === "repeat" ? "cover" : effectiveFitMode, "important");
           layer.mediaEl.style.setProperty("object-position", framingPosition, "important");
           layer.mediaEl.volume = Math.max(0, Math.min(1, finiteNum(cfg.videoVolume, 35) / 100));
         } else {
-          if (fitMode === "repeat") {
+          if (effectiveFitMode === "repeat") {
             layer.mediaEl.style.setProperty("background-size", "300px auto", "important");
             layer.mediaEl.style.setProperty("background-repeat", "repeat", "important");
           } else {
@@ -2449,18 +2705,50 @@
         }
       }
 
-      if (layer.tintEl) {
-        layer.tintEl.style.setProperty("background-color", hexToRgba(tintColor, tintOpacity), "important");
-        const backdropBlurPx = Math.max(0, Math.min(24, finiteNum(cfg.backdropBlurPx, 0)));
-        if (backdropBlurPx > 0) {
-          layer.tintEl.style.setProperty("backdrop-filter", `blur(${backdropBlurPx}px)`, "important");
+      if (layer.mode === "mode-b" && layer.host && layer.host.scrollStageEl && layer.host.stageEl) {
+        let scrollHasSticker = false;
+        let stickyHasSticker = false;
+        for (const key of layer.host.childLayerKeys || []) {
+          const sibling = activeLayers.get(key);
+          if (!sibling || sibling.videoState === "disposed") continue;
+          const sibRole = sibling.layerRole || classifyGroupRole(sibling.config);
+          if (sibRole === "sticker") {
+            if (sibling.config?.stickyPosition === true) stickyHasSticker = true;
+            else scrollHasSticker = true;
+          }
+        }
+        if (scrollHasSticker && !stickyHasSticker) {
+          layer.host.scrollStageEl.style.setProperty("z-index", "2", "important");
+          layer.host.stageEl.style.setProperty("z-index", "1", "important");
         } else {
+          layer.host.scrollStageEl.style.setProperty("z-index", "0", "important");
+          layer.host.stageEl.style.setProperty("z-index", "1", "important");
+        }
+      }
+
+      if (layer.isPrimaryGroup === false) {
+        return;
+      }
+
+      const hostHasBackground = cfg._hostHasBackground !== false;
+      if (layer.tintEl) {
+        layer.tintEl.style.setProperty("z-index", "100", "important");
+        if (!hostHasBackground) {
+          layer.tintEl.style.setProperty("background-color", "transparent", "important");
           layer.tintEl.style.removeProperty("backdrop-filter");
+        } else {
+          layer.tintEl.style.setProperty("background-color", hexToRgba(tintColor, tintOpacity), "important");
+          const backdropBlurPx = Math.max(0, Math.min(24, finiteNum(cfg.backdropBlurPx, 0)));
+          if (backdropBlurPx > 0) {
+            layer.tintEl.style.setProperty("backdrop-filter", `blur(${backdropBlurPx}px)`, "important");
+          } else {
+            layer.tintEl.style.removeProperty("backdrop-filter");
+          }
         }
       }
 
       if (layer.targetEl) {
-        const textContrastMode = String(cfg.textContrastMode || "none");
+        const textContrastMode = hostHasBackground ? String(cfg.textContrastMode || "none") : "none";
         if (textContrastMode === "dynamic-invert") {
           restoreElementInlineStyleProperty(layer.targetEl, "color", layer.compId);
           restoreElementInlineStyleProperty(layer.targetEl, "text-shadow", layer.compId);
@@ -2527,41 +2815,66 @@
       stopAdaptiveContrastStream(layer);
       detachOpaqueSurfaceProtection(layer);
 
-      if (layer.targetEl) {
-        if (sharedIntersectionObserver) {
-          try { sharedIntersectionObserver.unobserve(layer.targetEl); } catch (_) {}
-        }
-        if (sharedResizeObserver) {
-          try { sharedResizeObserver.unobserve(layer.targetEl); } catch (_) {}
-        }
-        if (layer.scrollSyncHandler && typeof layer.targetEl.removeEventListener === "function") {
-          try { layer.targetEl.removeEventListener("scroll", layer.scrollSyncHandler); } catch (_) {}
-          layer.scrollSyncHandler = null;
-        }
-        if (layer.winResizeHandler && layer.ownerWin && typeof layer.ownerWin.removeEventListener === "function") {
-          try { layer.ownerWin.removeEventListener("resize", layer.winResizeHandler); } catch (_) {}
-          layer.winResizeHandler = null;
-        }
-        layer.targetEl.removeAttribute("data-chameleon-text-contrast");
-        layer.targetEl.removeAttribute("data-chameleon-fg-polarity");
-        restoreElementInlineStyles(layer.targetEl, compId);
+      if (layer.mediaEl) {
+        layer.mediaEl.remove();
+        layer.mediaEl = null;
+        layer.videoEl = null;
       }
 
-      if (layer.mode === "mode-a") {
-        const ownerDoc = layer.ownerDoc || doc;
-        restoreElementInlineStyles(ownerDoc.documentElement, compId);
-        restoreElementInlineStyles(ownerDoc.body, compId);
+      const hostCompId = layer.hostCompId || compId;
+      const host = layer.host || hostContainers.get(hostCompId);
+      if (host && host.childLayerKeys) {
+        host.childLayerKeys.delete(compId);
       }
+      const isLastGroupForHost = !host || host.childLayerKeys.size === 0;
 
-      clearHydrationSoftenTimer(layer);
-      for (const anc of layer.softenedAncestors || []) {
-        restoreElementInlineStyles(anc, compId);
-      }
-      layer.softenedAncestors = [];
-      if (layer.softenedShellMeta) layer.softenedShellMeta.clear();
+      if (isLastGroupForHost) {
+        if (layer.targetEl) {
+          if (sharedIntersectionObserver) {
+            try { sharedIntersectionObserver.unobserve(layer.targetEl); } catch (_) {}
+          }
+          if (sharedResizeObserver) {
+            try { sharedResizeObserver.unobserve(layer.targetEl); } catch (_) {}
+          }
+          if (layer.scrollSyncHandler && typeof layer.targetEl.removeEventListener === "function") {
+            try { layer.targetEl.removeEventListener("scroll", layer.scrollSyncHandler); } catch (_) {}
+            layer.scrollSyncHandler = null;
+          }
+          if (layer.winResizeHandler && layer.ownerWin && typeof layer.ownerWin.removeEventListener === "function") {
+            try { layer.ownerWin.removeEventListener("resize", layer.winResizeHandler); } catch (_) {}
+            layer.winResizeHandler = null;
+          }
+          layer.targetEl.removeAttribute("data-chameleon-text-contrast");
+          layer.targetEl.removeAttribute("data-chameleon-fg-polarity");
+          restoreElementInlineStyles(layer.targetEl, hostCompId);
+          restoreElementInlineStyles(layer.targetEl, compId);
+        }
 
-      if (layer.wrapEl) {
-        layer.wrapEl.remove();
+        if (layer.mode === "mode-a") {
+          const ownerDoc = layer.ownerDoc || doc;
+          restoreElementInlineStyles(ownerDoc.documentElement, hostCompId);
+          restoreElementInlineStyles(ownerDoc.body, hostCompId);
+          restoreElementInlineStyles(ownerDoc.documentElement, compId);
+          restoreElementInlineStyles(ownerDoc.body, compId);
+        }
+
+        clearHydrationSoftenTimer(layer);
+        for (const anc of layer.softenedAncestors || []) {
+          restoreElementInlineStyles(anc, hostCompId);
+          restoreElementInlineStyles(anc, compId);
+        }
+        layer.softenedAncestors = [];
+        if (layer.softenedShellMeta) layer.softenedShellMeta.clear();
+
+        if (host?.wrapEl) {
+          host.wrapEl.remove();
+        } else if (layer.wrapEl) {
+          layer.wrapEl.remove();
+        }
+        if (host?.scrollWrapEl) {
+          host.scrollWrapEl.remove();
+        }
+        hostContainers.delete(hostCompId);
       }
 
       activeLayers.delete(compId);
@@ -2574,6 +2887,11 @@
       for (const compId of Array.from(activeLayers.keys())) {
         removeLayer(compId);
       }
+      for (const host of Array.from(hostContainers.values())) {
+        try { host.wrapEl?.remove(); } catch (_) {}
+        try { host.scrollWrapEl?.remove(); } catch (_) {}
+      }
+      hostContainers.clear();
       for (const frameDoc of Array.from(injectedFrameStyleDocs)) {
         try { frameDoc.getElementById("chameleon-frame-layer-styles")?.remove(); } catch (_) {}
       }
