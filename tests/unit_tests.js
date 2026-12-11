@@ -3569,20 +3569,27 @@ async function runUnitTests() {
     return "Verified static sticker defaults, Preview overlay/guides, 3D DOM default filter, and per-region/pixel Text Readability";
   });
 
-  await test("U55", "Page Outline uses live viewportRect + website snapshot, and Preview composites all customized areas simultaneously", async () => {
+  await test("U55", "Page Outline renders clean collision-free wireframe frames, structural fallback finds CSS-in-JS bands, and Preview uses real screenshots first", async () => {
     const studioJs = fs.readFileSync(path.join(__dirname, "..", "studio.js"), "utf8");
     const studioCss = fs.readFileSync(path.join(__dirname, "..", "studio.css"), "utf8");
     const selectionJs = fs.readFileSync(path.join(__dirname, "..", "selection-engine.js"), "utf8");
+    const backgroundJs = fs.readFileSync(path.join(__dirname, "..", "background.js"), "utf8");
     assert(!studioJs.includes("Page outline is unavailable for this layout"),
       "Removed brittle outlineUnavailable fallback that hid Page Outline on tall/scrolling pages");
     assert(!studioJs.includes("hasOversizedRegions"),
       "Removed nh > 1.35 kill-switch that broke Page Outline when content grew taller than 1.35x viewport");
     assert(selectionJs.includes("viewportRect") && studioJs.includes("comp?.viewportRect"),
       "Selection engine and Studio use scroll-independent live viewportRect instead of stale saved locator geometry");
-    assert(studioJs.includes("map-outline-snapshot-img") && studioCss.includes(".map-outline-snapshot-img"),
-      "Visual Editor Page Outline embeds the live static website snapshot behind clickable region overlays");
+    assert(selectionJs.includes("inViewportBands < 5"),
+      "Discovery includes structural container fallback for CSS-in-JS/React pages");
+    assert(!studioJs.includes("map-outline-snapshot-img"),
+      "Visual Editor Page Outline keeps clean wireframe frames without website screenshot clutter");
+    assert(studioCss.includes(".map-outline-root-head") && studioJs.includes("placedOutlineHeads"),
+      "Page Outline prevents label collisions between nested/adjacent boxes");
     assert(studioJs.includes("preview-area-layer") && studioCss.includes(".preview-area-layer"),
       "Preview composites all customized areas across the full website stage simultaneously");
+    assert(backgroundJs.includes('CHAMELEON_SET_CAPTURE_MASK') && studioJs.includes('studioSnapshotState.source !== "domPaint"'),
+      "Background snapshot capture masks active layers and Preview prefers real browser screenshots before DOM paint fallback");
 
     const fnMatch = studioJs.match(/function projectOutlineRegions\(rawRegions\)\s*\{[\s\S]*?\n  \}/);
     assert(fnMatch, "projectOutlineRegions helper exists in studio.js");

@@ -485,6 +485,7 @@ const MAX_CACHED_SNAPSHOTS = 6;
 
 async function captureTabSnapshotIfVisible(tabId, expectedSiteKey) {
   if (!Number.isInteger(tabId) || !chrome.tabs?.captureVisibleTab) return null;
+  let didMask = false;
   try {
     const tab = await chrome.tabs.get(tabId);
     if (!tab || !tab.active || typeof tab.url !== "string" || !/^https?:\/\//i.test(tab.url)) return null;
@@ -492,9 +493,16 @@ async function captureTabSnapshotIfVisible(tabId, expectedSiteKey) {
     if (expectedSiteKey && identity.originKey !== expectedSiteKey) return null;
     const runtimeState = await getSiteRuntimeState(tab.url);
     if (!runtimeState || runtimeState.allowed !== true) return null;
+    try {
+      const maskRes = await chrome.tabs.sendMessage(tabId, { type: "CHAMELEON_SET_CAPTURE_MASK", masked: true }).catch(() => null);
+      if (maskRes && maskRes.masked) {
+        didMask = true;
+        await new Promise((r) => setTimeout(r, 70));
+      }
+    } catch (_) {}
     const dataUrl = await new Promise((resolve) => {
       try {
-        chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 80 }, (url) => {
+        chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 82 }, (url) => {
           if (chrome.runtime.lastError || typeof url !== "string" || !url.startsWith("data:image/")) resolve(null);
           else resolve(url);
         });
@@ -512,6 +520,12 @@ async function captureTabSnapshotIfVisible(tabId, expectedSiteKey) {
     return entry;
   } catch (_) {
     return null;
+  } finally {
+    if (didMask) {
+      try {
+        await chrome.tabs.sendMessage(tabId, { type: "CHAMELEON_SET_CAPTURE_MASK", masked: false });
+      } catch (_) {}
+    }
   }
 }
 

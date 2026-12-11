@@ -493,7 +493,6 @@
       } else {
         mapNotice.hidden = true;
       }
-      refreshWebsiteSnapshotSilently(syncEpoch).catch(() => {});
     } else {
       detectedComponents = getDefaultSchematicComponents();
       mapNotice.textContent = "Reload the target webpage tab to connect live component inspection.";
@@ -722,6 +721,7 @@
       .filter((item) => item.width >= 1 && item.height >= 1)
       .slice(0, 14);
 
+    const placedGuideTags = [];
     for (const { comp, left, top, width, height } of regions) {
       const box = document.createElement("div");
       const isSelectedArea = comp.id === selectedCompId;
@@ -731,10 +731,26 @@
       box.style.width = `${width}%`;
       box.style.height = `${height}%`;
       if (width >= 12 && height >= 4) {
+        const rightEdge = left + width;
+        let offsetTopPct = 0;
+        for (let tries = 0; tries < 4; tries++) {
+          const cy = top + offsetTopPct;
+          const hits = placedGuideTags.some((p) =>
+            Math.abs(rightEdge - p.right) < 18 &&
+            Math.abs(cy - p.top) < 3.6
+          );
+          if (!hits || offsetTopPct + 4 >= height) break;
+          offsetTopPct += 3.8;
+        }
+        placedGuideTags.push({ right: rightEdge, top: top + offsetTopPct });
+
         const tag = document.createElement("button");
         tag.type = "button";
         tag.className = "preview-guide-label";
         tag.textContent = getComponentDisplayLabel(comp);
+        if (offsetTopPct > 0) {
+          tag.style.marginTop = `${Math.round(offsetTopPct * 6.5)}px`;
+        }
         tag.title = `Switch Preview focus to ${getComponentDisplayLabel(comp)}`;
         tag.addEventListener("pointerdown", (e) => e.stopPropagation());
         tag.addEventListener("click", (e) => {
@@ -794,7 +810,7 @@
       return;
     }
     const overlaySrc = overlayImg?.getAttribute("src") || "";
-    const isTransparentOverlayPng = overlaySrc.startsWith("data:image/png");
+    const isTransparentOverlayPng = overlayImg?.dataset.transparentOverlay === "true" && overlaySrc.startsWith("data:image/png");
     baseImg.hidden = false;
     baseImg.style.opacity = "0.22";
     if (!overlayImg) return;
@@ -808,7 +824,7 @@
     } else {
       const isLightPage = (latestSnapshotLum ?? 0.7) >= 0.5;
       overlayImg.style.mixBlendMode = isLightPage ? "multiply" : "screen";
-      overlayImg.style.opacity = "0.9";
+      overlayImg.style.opacity = "0.94";
     }
   }
 
@@ -1125,14 +1141,14 @@
         } catch (_) {}
       };
       let captureSource = "none";
-      // 0. Reuse in-memory Studio snapshot immediately when available & not forcing refresh.
-      if (!forceRefresh && hasMatchingWebsiteSnapshot()) {
+      // 0. Reuse in-memory real screenshot when available & not forcing refresh.
+      if (!forceRefresh && hasMatchingWebsiteSnapshot() && studioSnapshotState.source !== "domPaint") {
         dataUrl = studioSnapshotState.dataUrl;
         overlayDataUrl = studioSnapshotState.overlayDataUrl;
-        captureSource = studioSnapshotState.source || "domPaint";
+        captureSource = studioSnapshotState.source || "cached";
         usedCached = true;
       }
-      // 1. Prefer the snapshot silently captured when opening Studio or picking an area (zero tab flash!).
+      // 1. Prefer the real screenshot silently captured when opening Studio or picking an area (zero tab flash!).
       if (!dataUrl && !forceRefresh) {
         const cached = await sendRuntimeMessage({
           type: "CHAMELEON_GET_CACHED_PREVIEW_SNAPSHOT",
@@ -1151,7 +1167,7 @@
         if (firefoxTabsApi && typeof firefoxTabsApi.captureTab === "function") {
           try {
             await maskTargetTabForCapture(true);
-            dataUrl = await firefoxTabsApi.captureTab(targetTabId, { format: "jpeg", quality: 84 });
+            dataUrl = await firefoxTabsApi.captureTab(targetTabId, { format: "jpeg", quality: 86 });
             if (dataUrl) captureSource = "captureTab";
           } catch (_) {
             dataUrl = null;
@@ -1160,7 +1176,7 @@
           }
         }
       }
-      // 3. Fallback to captureVisibleTab ONLY on explicit user refresh (preserves zero-flash automatic preview).
+      // 3. Try captureVisibleTab when user clicked Website snapshot capture (captures 100% real page pixels).
       if (!dataUrl && forceRefresh) {
         try {
           const active = await callTabApi("query", { active: true, windowId });
@@ -1173,7 +1189,7 @@
           if (check?.[0]?.id === targetTabId) {
             try {
               await maskTargetTabForCapture(true);
-              dataUrl = await callTabApi("captureVisibleTab", windowId, { format: "jpeg", quality: 84 });
+              dataUrl = await callTabApi("captureVisibleTab", windowId, { format: "jpeg", quality: 86 });
               if (dataUrl) captureSource = "captureVisibleTab";
             } finally {
               await maskTargetTabForCapture(false);
@@ -1183,15 +1199,15 @@
           dataUrl = null;
         }
       }
-      // 4. Zero-flash live DOM Paint Snapshot inside content script (gives both base + transparent overlay PNG!).
-      if (!dataUrl || !overlayDataUrl) {
+      // 4. Fallback ONLY when no real browser screenshot is permitted (never overwrite a real screenshot with partial DOM paint!).
+      if (!dataUrl) {
         try {
           const domPaint = await sendTabMessage(targetTabId, { type: "CHAMELEON_CAPTURE_DOM_PAINT_SNAPSHOT" });
           if (domPaint && domPaint.ok) {
             if (typeof domPaint.overlayDataUrl === "string" && domPaint.overlayDataUrl.startsWith("data:image/png")) {
               overlayDataUrl = domPaint.overlayDataUrl;
             }
-            if (!dataUrl && typeof domPaint.dataUrl === "string" && domPaint.dataUrl.startsWith("data:image/")) {
+            if (typeof domPaint.dataUrl === "string" && domPaint.dataUrl.startsWith("data:image/")) {
               dataUrl = domPaint.dataUrl;
               captureSource = "domPaint";
             }
@@ -1215,6 +1231,7 @@
       image.dataset.captureSource = captureSource;
       image.src = dataUrl;
       if (overlay) {
+        overlay.dataset.transparentOverlay = overlayDataUrl ? "true" : "false";
         overlay.src = overlayDataUrl || dataUrl;
         overlay.draggable = false;
       }
@@ -1232,8 +1249,13 @@
       applyPreviewOverlayAppearance();
       renderPreviewRegionGuides();
       renderMediaFramingPreview();
-      status.textContent = "Snapshot ready · live synced";
-      status.title = "Website preview ready. Framing changes update the live tab automatically.";
+      if (captureSource === "domPaint") {
+        status.textContent = "Layout preview · open popup on tab for photo";
+        status.title = "Browser screenshot permission (activeTab) expired. Click the ChameleonBG icon on the website tab for a full photo screenshot.";
+      } else {
+        status.textContent = "Snapshot ready · live synced";
+        status.title = "Website screenshot ready. Framing changes update the live tab automatically.";
+      }
     } catch (error) {
       if (revision === previewCaptureRevision && currentView === "preview") {
         const rawMsg = String(error?.message || error || "");
@@ -1796,24 +1818,11 @@
       rootStatusPill.addEventListener("click", () => selectComponentArea("root_page"));
       outlineTitleGroup.appendChild(rootStatusPill);
     }
-    const hasSnapshot = hasMatchingWebsiteSnapshot();
     const outlineNote = document.createElement("span");
-    outlineNote.textContent = hasSnapshot ? "Live page snapshot · click any area" : "Regions on current screen · click any area";
+    outlineNote.textContent = "Regions on current screen · click any area";
     outlineHeading.append(outlineTitleGroup, outlineNote);
     const frame = document.createElement("div");
-    frame.className = `map-schematic-frame${hasSnapshot ? " has-snapshot" : ""}`;
-    if (studioSnapshotState.viewportWidth > 0 && studioSnapshotState.viewportHeight > 0 && studioSnapshotState.tabId === targetTabId) {
-      frame.style.aspectRatio = `${studioSnapshotState.viewportWidth} / ${studioSnapshotState.viewportHeight}`;
-    }
-    if (hasSnapshot) {
-      const snapImg = document.createElement("img");
-      snapImg.className = "map-outline-snapshot-img";
-      snapImg.src = studioSnapshotState.dataUrl;
-      snapImg.alt = "";
-      snapImg.draggable = false;
-      snapImg.setAttribute("aria-hidden", "true");
-      frame.appendChild(snapImg);
-    }
+    frame.className = "map-schematic-frame";
     const wholePage = document.createElement("button");
     wholePage.type = "button";
     wholePage.className = `map-schematic-root${selectedCompId === "root_page" ? " selected" : ""}${rootSummary.hasAny ? " has-custom" : ""}`;
@@ -1825,7 +1834,7 @@
       wholePage.appendChild(bgPreview);
     }
     const rootHead = document.createElement("span");
-    rootHead.className = "map-outline-region-head";
+    rootHead.className = "map-outline-region-head map-outline-root-head";
     const rootLabel = document.createElement("span");
     rootLabel.className = "map-outline-region-title";
     rootLabel.textContent = "Entire website";
@@ -1846,6 +1855,7 @@
     } else if (hasOffscreenOnly) {
       outlineNote.textContent = "Sections below viewport · Rescan or Pick on website";
     }
+    const placedOutlineHeads = [];
     for (const { comp, left, top, width, height } of visibleRegions) {
       const summary = getCompOutlineSummary(comp.id);
       const displayLabel = getComponentDisplayLabel(comp);
@@ -1865,6 +1875,21 @@
       }
       const regionHead = document.createElement("span");
       regionHead.className = "map-outline-region-head";
+      const approxW = Math.min(width - 2, Math.max(11, displayLabel.length * 0.72 + 4));
+      let offsetY = 0;
+      for (let tries = 0; tries < 5; tries++) {
+        const cy = top + offsetY;
+        const hits = placedOutlineHeads.some((p) =>
+          left < p.right && (left + approxW) > p.left &&
+          Math.abs(cy - p.top) < 5.5
+        );
+        if (!hits || offsetY + 6 >= height) break;
+        offsetY += 6;
+      }
+      placedOutlineHeads.push({ left, right: left + approxW, top: top + offsetY });
+      if (offsetY > 0) {
+        regionHead.style.marginTop = `${Math.round(offsetY * 3.8)}px`;
+      }
       if (width > 12 && height > 3.5) {
         const labelSpan = document.createElement("span");
         labelSpan.className = "map-outline-region-title";

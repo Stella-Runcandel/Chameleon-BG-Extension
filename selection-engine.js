@@ -993,6 +993,85 @@
       });
     }
 
+    // Fallback structural scan for modern CSS-in-JS/React pages (e.g. Patreon, Khan Academy)
+    // where visual page sections use generic <div> containers rather than semantic <section> tags.
+    const inViewportBands = discovered.filter((d) =>
+      d.id !== "root_page" &&
+      d.viewportRect &&
+      d.viewportRect.y < 0.95 &&
+      (d.viewportRect.y + d.viewportRect.h) > 0.05 &&
+      d.viewportRect.w >= 0.14
+    ).length;
+    if (inViewportBands < 5 && discovered.length < 12) {
+      const structuralRoot = rootDoc.querySelector("main, [role='main']") || rootDoc.body;
+      const bfsQueue = structuralRoot ? Array.from(structuralRoot.children || []).map((child) => ({ el: child, depth: 1 })) : [];
+      let bfsIdx = 0;
+      while (bfsIdx < bfsQueue.length && discovered.length < 12 && bfsIdx < 120) {
+        const current = bfsQueue[bfsIdx++];
+        const el = current.el;
+        if (!el || el.nodeType !== 1 || isExtensionOwnedElement(el)) continue;
+        const tagUpper = el.tagName ? el.tagName.toUpperCase() : "";
+        if (DOM3D_SKIP_TAGS.has(tagUpper) || UNSUITABLE_TAGS.has(tagUpper)) continue;
+        if (current.depth < 3 && el.children && el.children.length > 0 && bfsQueue.length < 140) {
+          for (const ch of Array.from(el.children)) {
+            bfsQueue.push({ el: ch, depth: current.depth + 1 });
+          }
+        }
+        if (seenElements.has(el)) continue;
+        const rawRect = el.getBoundingClientRect();
+        if (rawRect.width < Math.max(180, vw * 0.22) || rawRect.height < 90) continue;
+        if (rawRect.bottom < 24 || rawRect.top > vh * 1.4) continue;
+        const isFullViewportDup = rawRect.width >= vw * 0.95 && rawRect.height >= vh * 0.95 &&
+          acceptedRects.some((ar) => ar.left <= 12 && ar.top <= 12 && ar.width >= vw * 0.95 && ar.height >= vh * 0.92);
+        if (isFullViewportDup) continue;
+        // Skip transparent single-child wrappers whose child occupies nearly the exact same box
+        if (el.children && el.children.length === 1) {
+          const onlyChildRect = el.children[0].getBoundingClientRect();
+          if (onlyChildRect.width >= rawRect.width * 0.92 && onlyChildRect.height >= rawRect.height * 0.92) {
+            continue;
+          }
+        }
+        if (!el.querySelector("h1, h2, h3, h4, img, video, canvas, button, p")) continue;
+        const suitability = assessElementSuitability(el, win);
+        if (!suitability.suitable) continue;
+        const r = {
+          left: rawRect.left,
+          top: rawRect.top,
+          right: rawRect.right,
+          bottom: rawRect.bottom,
+          width: rawRect.width,
+          height: rawRect.height
+        };
+        const isDup = acceptedRects.some((ar) =>
+          Math.abs(ar.left - r.left) < 16 &&
+          Math.abs(ar.top - r.top) < 16 &&
+          Math.abs(ar.width - r.width) < 22 &&
+          Math.abs(ar.height - r.height) < 22
+        );
+        if (isDup) continue;
+        seenElements.add(el);
+        acceptedRects.push(r);
+        const locator = createComponentLocator(el, win, { shadowHostPath: null, frameSelector: null });
+        discovered.push({
+          id: locator.id,
+          label: locator.label,
+          category: classifyCategory(el),
+          dimensionsText: `${Math.round(r.width)} × ${Math.round(r.height)} px`,
+          suitability,
+          locator,
+          rect: computeNormalizedMapRect(r, vw, vh),
+          viewportRect: {
+            x: Number((r.left / vw).toFixed(4)),
+            y: Number((r.top / vh).toFixed(4)),
+            w: Number((r.width / vw).toFixed(4)),
+            h: Number((r.height / vh).toFixed(4))
+          },
+          matchStatus: "matched",
+          element: el
+        });
+      }
+    }
+
     // Reconcile saved components
     for (const [savedKey, savedComp] of Object.entries(savedComponentsMap || {})) {
       if (!savedComp || !savedComp.locator) continue;
