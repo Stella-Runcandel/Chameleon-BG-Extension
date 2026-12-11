@@ -3487,10 +3487,10 @@ async function runUnitTests() {
     const studioHtml = fs.readFileSync(path.join(__dirname, "..", "studio.html"), "utf8");
     const studioJs = fs.readFileSync(path.join(__dirname, "..", "studio.js"), "utf8");
     for (const id of [
-      "btnSetBackgroundLayer", "btnQuickAddSticker", "btnConvertLayerRole",
-      "previewLayerSelect", "stickerRoleHint", "btnPlaylistPrev", "btnPlaylistNext",
+      "btnOpenEditorMediaPicker", "btnAddMediaGroup", "btnConvertLayerRole",
+      "previewLayerSelect", "btnPlaylistPrev", "btnPlaylistNext",
       "btnEditActiveLayerMedia", "btnClearPickerSelection", "sliderPreviewOpacity",
-      "btnOpenMediaSettingsFromNote"
+      "btnOpenMediaSettingsFromNote", "btnResetSelectedArea", "resetWebsiteConfirmDialog"
     ]) {
       assert(studioHtml.includes(`id="${id}"`), `Missing streamlined Studio UI element #${id}`);
     }
@@ -3500,20 +3500,23 @@ async function runUnitTests() {
     return "Verified Background vs Sticker classification, stickers-only zero-gray-dimmer, layer stacking, and Studio UI elements";
   });
 
-  await test("U53", "Studio UI overhaul: Outline/List switch, dual-column inspector, All Areas matching dock, compact Preview/3D DOM, dismissible Library banner", async () => {
+  await test("U53", "Studio UI overhaul: Outline/List switch, compact inspector with drag-drop, All Areas matching dock, compact Preview/3D DOM, dismissible Library banner", async () => {
     const studioHtml = fs.readFileSync(path.join(__dirname, "..", "studio.html"), "utf8");
     const studioCss = fs.readFileSync(path.join(__dirname, "..", "studio.css"), "utf8");
     const studioJs = fs.readFileSync(path.join(__dirname, "..", "studio.js"), "utf8");
 
     for (const id of [
       "btnMapViewOutline", "btnMapViewList", "areasSettingsDock",
-      "areasCompatibilityLabel", "btnJumpToSiteMatching",
+      "areasCompatibilityLabel", "btnResetSelectedArea", "resetWebsiteConfirmDialog",
+      "customizeHeroThumb", "btnResetPreviewFraming",
       "libraryPreferencesBanner", "btnDismissLibraryPrefsNote",
       "btnDontShowLibraryPrefsNote", "btnToggleLibraryPrefsNote"
     ]) {
       assert(studioHtml.includes(`id="${id}"`), `Missing Studio UI overhaul element #${id}`);
     }
-    assert(studioHtml.includes('class="inspector-dual-grid"'), "Customize inspector uses dual-column grid layout");
+    assert(studioHtml.includes('class="areas-panel-scroll"'), "All Areas wraps list and matching dock inside single unified scroll");
+    assert(!studioHtml.includes('class="map-assignment-bar"'), "Redundant bottom Selected Area bar is removed");
+    assert(!studioHtml.includes('id="stickerRoleHint"'), "Redundant sticker hint blurb is removed");
     assert(studioHtml.includes('class="preview-topbar"'), "Preview uses unified single-row topbar");
     assert(studioHtml.includes('class="dom3d-header-title-row"'), "3D DOM View places stats inline beside heading");
 
@@ -3523,11 +3526,12 @@ async function runUnitTests() {
     assert(areasHtml.includes('id="selectSiteMatchScope"') && areasHtml.includes('id="selectRenderMode"') && areasHtml.includes('id="chkSoftenWrappers"'),
       "Site matching & section compatibility live inside All Areas rather than inside Sticker/Background look accordions");
     assert(!studioHtml.includes("One local library shared by your enabled websites"), "Media Library removes redundant explanatory fluff subtitle");
-    assert(studioCss.includes(".inspector-dual-grid") && studioCss.includes("#viewLibrary .secondary-container"), "CSS defines dual-column inspector and full-width Library");
-    assert(studioJs.includes("setCenterMapViewMode") && studioJs.includes("syncLibraryPrefsBannerVisibility"), "studio.js wires outline switcher and dismissible Library notice");
+    assert(studioCss.includes(".drag-grip") && studioCss.includes(".playlist-row > span:not(.drag-grip)") && studioCss.includes(".customize-hero-card") && studioCss.includes("#viewLibrary .secondary-container"), "CSS defines drag handles, flush playlist row alignment, top hero look card, and full-width Library");
+    assert(studioJs.includes("setCenterMapViewMode") && studioJs.includes("syncLibraryPrefsBannerVisibility") && studioJs.includes("media.draggable = false") && studioJs.includes("map-outline-badge") && studioJs.includes("populateMiniMediaPreview"),
+      "studio.js wires outline badges/previews, dismissible Library notice, drag-drop & Preview drag fix");
     assert(!/\.(?:innerHTML|outerHTML)\s*=|\.insertAdjacentHTML\s*\(/.test(studioJs), "studio.js keeps zero innerHTML/outerHTML/insertAdjacentHTML");
 
-    return "Verified Studio UI overhaul DOM structure, All Areas matching dock placement, Library dismissal, and zero innerHTML";
+    return "Verified Studio UI overhaul DOM structure, compact inspector, drag-drop, All Areas matching dock, Library dismissal, and zero innerHTML";
   });
 
   const failed = results.filter((r) => r.status === "FAIL");

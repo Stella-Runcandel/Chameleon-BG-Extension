@@ -92,9 +92,10 @@
         />
       </div>
 
-      <div id="pageAreasList" class="areas-list" role="region" aria-label="Detected website components"></div>
+      <div class="areas-panel-scroll">
+        <div id="pageAreasList" class="areas-list" role="region" aria-label="Detected website components"></div>
 
-      <div class="areas-settings-dock" id="areasSettingsDock">
+        <div class="areas-settings-dock" id="areasSettingsDock">
         <div class="areas-dock-section">
           <div class="areas-dock-header">Website Matching</div>
           <div class="control-field">
@@ -151,21 +152,6 @@
         <div id="mapStateNotice" class="map-state-notice" hidden></div>
 
         <div class="layout-map-stage" id="layoutMapCanvas" role="group" aria-label="Structured webpage component map"></div>
-
-        <div class="map-assignment-bar">
-          <div class="map-selection-summary">
-            <span class="map-selection-kicker">SELECTED AREA</span>
-            <strong id="mapSelectedAreaName">Entire Website</strong>
-            <span id="mapAssignedMediaSummary" class="map-assignment-meta">Nothing assigned yet</span>
-          </div>
-          <div class="map-assignment-actions">
-            <button type="button" class="btn btn-sm btn-primary" id="btnOpenEditorMediaPicker">Set background</button>
-            <button type="button" class="btn btn-sm" id="btnQuickAddSticker">+ Add sticker</button>
-            <button type="button" class="btn btn-sm" id="btnOpenSelectedAreaPreview">Arrange &amp; preview</button>
-            <button type="button" class="btn btn-sm" id="btnOpenFullMediaLibrary">Library</button>
-            <button type="button" class="btn btn-sm btn-danger-outline" id="btnResetSelectedArea" title="Remove background and stickers from this area">Reset</button>
-          </div>
-        </div>
       </div>
     </section>
 
@@ -233,162 +219,157 @@
       </div>
     </dialog>
 
-    <!-- RIGHT PANEL: DUAL-COLUMN APPEARANCE & PLAYLIST INSPECTOR (Open by default!) -->
+    <!-- RIGHT PANEL: COMPACT APPEARANCE & PLAYLIST INSPECTOR (Open by default!) -->
     <aside class="panel panel-right" id="editorPanelAppearance" role="tabpanel" aria-labelledby="editorTabAppearance">
-      <div class="panel-header right-inspector-header">
-        <div class="right-inspector-title-inline">
-          <h2 id="rightPanelHeading">2. Customize look</h2>
-          <p class="selected-area-subtitle" id="inspectorAreaName">Entire Website</p>
-        </div>
-        <button type="button" class="btn-inline-link right-matching-link" id="btnJumpToSiteMatching" title="Open site matching and section compatibility options in All Areas">Site &amp; compatibility →</button>
-      </div>
-
       <div class="inspector-scroll">
         <div class="suitability-box" id="inspectorSuitabilityBox" hidden>
           <span class="suit-label" id="inspectorSuitabilityBadge">Whole-Page Backdrop</span>
           <p class="suit-desc" id="inspectorSuitabilityReason">Covers the full background behind the website.</p>
         </div>
 
-        <div class="inspector-dual-grid">
-          <div class="inspector-col-composition">
-            <!-- Media Layers / Groups Section -->
-            <section class="inspector-group" id="mediaGroupsSection" aria-labelledby="mediaGroupsHeading">
-              <div class="group-header">
-                <div class="group-header-title">
-                  <h3 id="mediaGroupsHeading">Layer Stack</h3>
-                  <span class="count-tag" id="mediaGroupsCountTag">0 layers</span>
-                </div>
-                <div class="group-header-actions">
-                  <button type="button" class="btn btn-xs" id="btnSetBackgroundLayer">Set BG</button>
-                  <button type="button" class="btn btn-xs btn-primary" id="btnAddMediaGroup">+ Sticker</button>
-                </div>
+        <!-- Selected Area Look & Quick Preview Card -->
+        <section class="inspector-group customize-hero-card" id="visualControlsSection" aria-labelledby="visualControlsHeading">
+          <div class="customize-hero-top">
+            <div class="customize-hero-copy">
+              <span class="customize-hero-area" id="inspectorAreaName">Entire Website</span>
+              <div class="customize-hero-heading-row">
+                <h3 id="visualControlsHeading">Background Look</h3>
+                <button type="button" class="btn btn-xs" id="btnConvertLayerRole" hidden>Make background</button>
               </div>
-              <p class="inspector-role-caption" id="mediaGroupsCaption">Front to back · Background at bottom</p>
-              <div id="mediaGroupsList" class="media-groups-list"></div>
-            </section>
-
-            <!-- Playlist & Rotation Section -->
-            <section class="inspector-group" aria-labelledby="playlistGroupHeading">
-              <div class="group-header">
-                <h3 id="playlistGroupHeading">Media</h3>
-                <div class="group-header-actions">
-                  <button type="button" class="btn btn-sm btn-cycle-nav" id="btnPlaylistPrev" title="Show previous item" aria-label="Show previous item" hidden>◀</button>
-                  <button type="button" class="btn btn-sm btn-cycle-nav" id="btnPlaylistNext" title="Show next item" aria-label="Show next item" hidden>▶</button>
-                  <button type="button" class="btn btn-sm" id="btnEditActiveLayerMedia" title="Add, replace, or pick multiple items for this layer" hidden>+ Add / Edit</button>
-                  <span class="count-tag" id="playlistCountTag">0 items</span>
-                </div>
-              </div>
-              <div id="assignedPlaylistContainer" class="playlist-items"></div>
-
-              <div id="playlistRotationControls" class="playlist-rotation-controls" hidden>
-                <p class="video-audio-note" id="playlistManualHint" hidden>Manual mode — click any item above or use ◀ ▶ to switch.</p>
-                <div class="control-field">
-                  <label for="selectRotationInterval" title="Choose how often multiple wallpapers rotate">
-                    Switch wallpaper every
-                  </label>
-                  <select id="selectRotationInterval" class="select-field">
-                    <option value="0">Stay on one (Don't switch)</option>
-                    <option value="15">Every 15 seconds</option>
-                    <option value="60">Every 1 minute</option>
-                    <option value="300">Every 5 minutes</option>
-                    <option value="1800">Every 30 minutes</option>
-                    <option value="-1">Every page refresh</option>
-                    <option value="custom">Custom duration…</option>
-                  </select>
-                </div>
-
-                <div id="customRotationControls" class="custom-rotation-controls" hidden>
-                  <span class="control-help">Custom time (hours : minutes : seconds)</span>
-                  <div class="hms-inputs">
-                    <label>Hours <input type="number" id="rotationHours" min="0" max="999" step="1" value="0" inputmode="numeric" /></label>
-                    <span aria-hidden="true">:</span>
-                    <label>Minutes <input type="number" id="rotationMinutes" min="0" max="59" step="1" value="5" inputmode="numeric" /></label>
-                    <span aria-hidden="true">:</span>
-                    <label>Seconds <input type="number" id="rotationSeconds" min="0" max="59" step="1" value="0" inputmode="numeric" /></label>
-                  </div>
-                  <p class="video-audio-note">Set all fields to zero to stop switching automatically.</p>
-                </div>
-
-                <label class="checkbox-field">
-                  <input type="checkbox" id="chkShufflePlaylist" />
-                  <span>Shuffle order</span>
-                </label>
-                <label class="checkbox-field" id="waitForVideoEndField">
-                  <input type="checkbox" id="chkWaitForVideoEnd" />
-                  <span>Wait for video to finish before switching</span>
-                </label>
-                <p class="video-audio-note" id="waitForVideoEndHelp">If a video is still playing when the timer finishes, it will finish its loop first.</p>
-              </div>
-            </section>
-
-            <!-- Playback and mute are controlled directly from each assigned video row in the map. -->
-            <section class="inspector-group video-playback-group" id="videoPlaybackGroup" aria-labelledby="videoPlaybackHeading" hidden>
-              <div class="group-header">
-                <h3 id="videoPlaybackHeading">Video Sound</h3>
-                <span class="count-tag">Video</span>
-              </div>
-              <div class="slider-field" title="Adjust the background video's volume">
-                <div class="slider-top">
-                  <label for="sliderVideoVolume">Volume</label>
-                  <span class="slider-val" id="valVideoVolume">35%</span>
-                </div>
-                <input type="range" id="sliderVideoVolume" min="0" max="100" value="35" />
-              </div>
-              <p class="video-audio-note" id="videoAudioHelp" hidden>Use Pause or Unmute beside the video on the left.</p>
-              <details class="advanced-details video-trim-details">
-                <summary>Trim video loop (optional)</summary>
-                <div class="advanced-body">
-                  <div class="video-trim-row" title="Trim dead or frozen trailing seconds so the video loops immediately at the cutoff point (0 = Auto-detect)">
-                    <label for="inputVideoLoopStartSec">Loop Start (s)
-                      <input type="number" id="inputVideoLoopStartSec" min="0" max="3600" step="0.1" value="0" inputmode="decimal" />
-                    </label>
-                    <label for="inputVideoLoopEndSec">Loop End (s, 0 = Auto)
-                      <input type="number" id="inputVideoLoopEndSec" min="0" max="3600" step="0.1" value="0" placeholder="Auto" inputmode="decimal" />
-                    </label>
-                  </div>
-                  <p class="video-audio-note" id="videoLoopTrimHelp">Frozen end frames are trimmed automatically. Set Loop End only if you want a custom cut point.</p>
-                </div>
-              </details>
-            </section>
+            </div>
+            <div class="customize-hero-thumb" id="customizeHeroThumb" aria-hidden="true" hidden></div>
           </div>
 
-          <div class="inspector-col-look">
-            <!-- Primary Visual Controls -->
-            <section class="inspector-group" aria-labelledby="visualControlsHeading">
-              <div class="group-header">
-                <h3 id="visualControlsHeading">Look &amp; Placement</h3>
-                <button type="button" class="btn btn-sm" id="btnConvertLayerRole" hidden>Make background</button>
+          <div class="quick-looks-block" id="backgroundQuickLooksBlock">
+            <div class="quick-looks-row" id="quickLooksRow" role="group" aria-label="One-click looks">
+              <button type="button" class="quick-look-btn" data-look="clear" title="Crisp wallpaper with light dimming">Clear</button>
+              <button type="button" class="quick-look-btn" data-look="easy-read" title="Soft frosted cards and balanced dimming — great for study sites">Easy Read</button>
+              <button type="button" class="quick-look-btn" data-look="frosted" title="Strong frosted glass panels over a softly blurred wallpaper">Frosted</button>
+              <button type="button" class="quick-look-btn" data-look="dark-cozy" title="Darker cozy tint for late-night browsing">Cozy</button>
+            </div>
+          </div>
+
+          <div class="slider-field" id="opacityField" title="How visible this media is">
+            <div class="slider-top">
+              <label for="sliderOpacity" id="labelSliderOpacity">Wallpaper Visibility</label>
+              <span class="slider-val" id="valOpacity">85%</span>
+            </div>
+            <input type="range" id="sliderOpacity" min="5" max="100" value="85" />
+          </div>
+
+          <div class="slider-field" id="dimmerField" title="Adds a gentle tint over the full background so website text stays easy to read">
+            <div class="slider-top">
+              <label for="sliderDimmer">Darken for Reading</label>
+              <span class="slider-val" id="valDimmer">20%</span>
+            </div>
+            <input type="range" id="sliderDimmer" min="0" max="85" value="20" />
+          </div>
+        </section>
+
+        <!-- Media Layers / Groups Section -->
+        <section class="inspector-group" id="mediaGroupsSection" aria-labelledby="mediaGroupsHeading">
+          <div class="group-header">
+            <div class="group-header-title">
+              <h3 id="mediaGroupsHeading">Layer Stack</h3>
+              <span class="count-tag" id="mediaGroupsCountTag">0 layers</span>
+            </div>
+            <div class="group-header-actions">
+              <button type="button" class="btn btn-xs" id="btnOpenEditorMediaPicker">Edit BG</button>
+              <button type="button" class="btn btn-xs btn-primary" id="btnAddMediaGroup">+ Sticker</button>
+            </div>
+          </div>
+          <div id="mediaGroupsList" class="media-groups-list"></div>
+        </section>
+
+        <!-- Playlist & Rotation Section -->
+        <section class="inspector-group" id="playlistMediaSection" aria-labelledby="playlistGroupHeading">
+          <div class="group-header">
+            <div class="group-header-title">
+              <h3 id="playlistGroupHeading">Media</h3>
+              <span class="count-tag" id="playlistCountTag">0 items</span>
+            </div>
+            <div class="group-header-actions">
+              <button type="button" class="btn btn-xs btn-cycle-nav" id="btnPlaylistPrev" title="Show previous item" aria-label="Show previous item" hidden>◀</button>
+              <button type="button" class="btn btn-xs btn-cycle-nav" id="btnPlaylistNext" title="Show next item" aria-label="Show next item" hidden>▶</button>
+              <button type="button" class="btn btn-xs" id="btnEditActiveLayerMedia" title="Add or remove items for this layer" hidden>+ Add items</button>
+              <button type="button" class="btn-inline-link inspector-library-link" id="btnOpenFullMediaLibrary" title="Open full Media Library">Library →</button>
+            </div>
+          </div>
+          <div id="assignedPlaylistContainer" class="playlist-items"></div>
+
+          <div id="playlistRotationControls" class="playlist-rotation-controls" hidden>
+            <p class="video-audio-note" id="playlistManualHint" hidden>Manual mode — click an item or use ◀ ▶ to switch.</p>
+            <div class="control-field">
+              <label for="selectRotationInterval" title="Choose how often multiple wallpapers rotate">
+                Switch wallpaper every
+              </label>
+              <select id="selectRotationInterval" class="select-field select-sm">
+                <option value="0">Stay on one (Don't switch)</option>
+                <option value="15">Every 15 seconds</option>
+                <option value="60">Every 1 minute</option>
+                <option value="300">Every 5 minutes</option>
+                <option value="1800">Every 30 minutes</option>
+                <option value="-1">Every page refresh</option>
+                <option value="custom">Custom duration…</option>
+              </select>
+            </div>
+
+            <div id="customRotationControls" class="custom-rotation-controls" hidden>
+              <span class="control-help">Custom time (hours : minutes : seconds)</span>
+              <div class="hms-inputs">
+                <label>Hours <input type="number" id="rotationHours" min="0" max="999" step="1" value="0" inputmode="numeric" /></label>
+                <span aria-hidden="true">:</span>
+                <label>Minutes <input type="number" id="rotationMinutes" min="0" max="59" step="1" value="5" inputmode="numeric" /></label>
+                <span aria-hidden="true">:</span>
+                <label>Seconds <input type="number" id="rotationSeconds" min="0" max="59" step="1" value="0" inputmode="numeric" /></label>
               </div>
+              <p class="video-audio-note">Set all fields to zero to stop switching automatically.</p>
+            </div>
 
-              <p class="inspector-role-caption" id="stickerRoleHint" hidden>
-                Floating sticker — leaves the website's normal background and text untouched.
-              </p>
+            <label class="checkbox-field">
+              <input type="checkbox" id="chkShufflePlaylist" />
+              <span>Shuffle order</span>
+            </label>
+            <label class="checkbox-field" id="waitForVideoEndField">
+              <input type="checkbox" id="chkWaitForVideoEnd" />
+              <span>Wait for video to finish before switching</span>
+            </label>
+            <p class="video-audio-note" id="waitForVideoEndHelp">If a video is still playing when the timer finishes, it will finish its loop first.</p>
+          </div>
+        </section>
 
-              <div class="quick-looks-block" id="backgroundQuickLooksBlock">
-                <div class="quick-looks-row" id="quickLooksRow" role="group" aria-label="One-click looks">
-                  <button type="button" class="quick-look-btn" data-look="clear" title="Crisp wallpaper with light dimming">Clear</button>
-                  <button type="button" class="quick-look-btn" data-look="easy-read" title="Soft frosted cards and balanced dimming — great for study sites">Easy Read</button>
-                  <button type="button" class="quick-look-btn" data-look="frosted" title="Strong frosted glass panels over a softly blurred wallpaper">Frosted</button>
-                  <button type="button" class="quick-look-btn" data-look="dark-cozy" title="Darker cozy tint for late-night browsing">Cozy</button>
-                </div>
+        <!-- Playback and mute are controlled directly from each assigned video row in the map. -->
+        <section class="inspector-group video-playback-group" id="videoPlaybackGroup" aria-labelledby="videoPlaybackHeading" hidden>
+          <div class="group-header">
+            <h3 id="videoPlaybackHeading">Video Sound</h3>
+            <span class="count-tag">Video</span>
+          </div>
+          <div class="slider-field" title="Adjust the background video's volume">
+            <div class="slider-top">
+              <label for="sliderVideoVolume">Volume</label>
+              <span class="slider-val" id="valVideoVolume">35%</span>
+            </div>
+            <input type="range" id="sliderVideoVolume" min="0" max="100" value="35" />
+          </div>
+          <p class="video-audio-note" id="videoAudioHelp" hidden>Use Pause or Unmute beside the video on the left.</p>
+          <details class="advanced-details video-trim-details">
+            <summary>Trim video loop (optional)</summary>
+            <div class="advanced-body">
+              <div class="video-trim-row" title="Trim dead or frozen trailing seconds so the video loops immediately at the cutoff point (0 = Auto-detect)">
+                <label for="inputVideoLoopStartSec">Loop Start (s)
+                  <input type="number" id="inputVideoLoopStartSec" min="0" max="3600" step="0.1" value="0" inputmode="decimal" />
+                </label>
+                <label for="inputVideoLoopEndSec">Loop End (s, 0 = Auto)
+                  <input type="number" id="inputVideoLoopEndSec" min="0" max="3600" step="0.1" value="0" placeholder="Auto" inputmode="decimal" />
+                </label>
               </div>
+              <p class="video-audio-note" id="videoLoopTrimHelp">Frozen end frames are trimmed automatically. Set Loop End only if you want a custom cut point.</p>
+            </div>
+          </details>
+        </section>
 
-              <div class="slider-field" id="opacityField" title="How visible this media is">
-                <div class="slider-top">
-                  <label for="sliderOpacity" id="labelSliderOpacity">Visibility</label>
-                  <span class="slider-val" id="valOpacity">85%</span>
-                </div>
-                <input type="range" id="sliderOpacity" min="5" max="100" value="85" />
-              </div>
-
-              <div class="slider-field" id="dimmerField" title="Adds a gentle tint over the full background so website text stays easy to read">
-                <div class="slider-top">
-                  <label for="sliderDimmer">Darken for Reading</label>
-                  <span class="slider-val" id="valDimmer">20%</span>
-                </div>
-                <input type="range" id="sliderDimmer" min="0" max="85" value="20" />
-              </div>
-
+        <!-- Fit & Fine Tuning -->
+        <section class="inspector-group inspector-finetune-group" id="fineTuneControlsSection" aria-label="Fit and fine tuning">
               <div class="control-field" id="fitModeField">
                 <span class="field-label">How it fits</span>
                 <div class="segmented-group" role="radiogroup" aria-label="Background fit mode">
@@ -507,17 +488,18 @@
                   </div>
                 </div>
               </details>
-            </section>
-          </div>
-        </div>
+        </section>
       </div>
     </aside>
 
     <div class="panel-footer editor-side-footer">
-      <button type="button" class="btn btn-block" id="btnSaveSiteAsTheme" title="Save this website's wallpaper and look so you can reuse it on other websites">
-        Save as reusable theme
+      <button type="button" class="btn btn-xs" id="btnSaveSiteAsTheme" title="Save this website's wallpaper and look so you can reuse it on other websites">
+        Save as theme
       </button>
-      <button type="button" class="btn btn-danger-outline btn-block" id="btnResetEntireSite" title="Remove all backgrounds and stickers saved for this website">
+      <button type="button" class="btn btn-xs btn-danger-outline" id="btnResetSelectedArea" title="Remove background and stickers from the selected area">
+        Reset area
+      </button>
+      <button type="button" class="btn btn-xs btn-danger-outline" id="btnResetEntireSite" title="Remove all backgrounds and stickers saved for this website">
         Reset website
       </button>
     </div>
@@ -577,6 +559,9 @@
             <input type="checkbox" id="chkPreviewStickyPosition" />
             <span>Stick in place (don't scroll)</span>
           </label>
+          <div class="preview-controls-actions">
+            <button type="button" class="btn btn-xs" id="btnResetPreviewFraming" title="Reset this layer's size, position, and rotation back to default">Reset framing</button>
+          </div>
           <p class="preview-save-note" id="previewLayerNote">Tip: If a sticker on Entire Website gets covered by a section, try targeting Main Content instead.</p>
         </div>
       </div>
@@ -1141,6 +1126,26 @@
       <form method="dialog" class="support-consent-actions">
         <button type="submit" value="decline" id="btnSupportConsentDecline" class="btn" autofocus>I Decline</button>
         <button type="submit" value="accept" id="btnSupportConsentAccept" class="btn btn-primary">I Understand, Continue</button>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- RESET ENTIRE WEBSITE CONFIRMATION DIALOG -->
+  <dialog id="resetWebsiteConfirmDialog" class="support-consent-dialog" aria-labelledby="resetWebsiteConfirmHeading">
+    <div class="support-consent-shell">
+      <div class="support-consent-header">
+        <span class="settings-section-eyebrow">CONFIRM RESET</span>
+        <h2 id="resetWebsiteConfirmHeading" class="support-consent-title">Reset entire website?</h2>
+      </div>
+      <div class="support-consent-body">
+        <p class="support-consent-lead">
+          Are you sure you want to remove all backgrounds, stickers, and section customizations for <strong id="resetWebsiteHostLabel">this website</strong>?
+        </p>
+        <p class="support-consent-url">Uploaded images and videos in your Media Library will stay untouched, and you can still use ← Back (Undo) right after if needed.</p>
+      </div>
+      <form method="dialog" class="support-consent-actions">
+        <button type="submit" value="cancel" id="btnResetWebsiteCancel" class="btn" autofocus>Cancel</button>
+        <button type="submit" value="confirm" id="btnResetWebsiteConfirm" class="btn btn-danger-outline">Yes, reset website</button>
       </form>
     </div>
   </dialog>

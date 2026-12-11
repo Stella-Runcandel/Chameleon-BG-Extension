@@ -119,6 +119,8 @@
   const studioObjectUrls = new Set();
   let activeMediaRenderUrls = new Set();
   let playlistThumbUrls = new Set();
+  let outlineThumbUrls = new Set();
+  let heroThumbUrls = new Set();
   let mediaRenderRevision = 0;
   let settingsSectionObserver = null;
   let framingPreviewUrl = null;
@@ -152,6 +154,8 @@
   function revokeAllStudioUrls() {
     releaseFramingPreviewUrl();
     releaseStudioUrlSet(playlistThumbUrls);
+    releaseStudioUrlSet(outlineThumbUrls);
+    releaseStudioUrlSet(heroThumbUrls);
     for (const url of studioObjectUrls) {
       try { URL.revokeObjectURL(url); } catch (_) {}
     }
@@ -596,7 +600,7 @@
   }
 
   function setMediaFramingControlsEnabled(enabled) {
-    for (const id of ["sliderMediaZoom", "sliderMediaPositionX", "sliderMediaPositionY", "sliderMediaRotation", "sliderPreviewOpacity", "chkPreviewStickyPosition"]) {
+    for (const id of ["sliderMediaZoom", "sliderMediaPositionX", "sliderMediaPositionY", "sliderMediaRotation", "sliderPreviewOpacity", "chkPreviewStickyPosition", "btnResetPreviewFraming"]) {
       const el = document.getElementById(id);
       if (el) el.disabled = !enabled;
     }
@@ -627,7 +631,11 @@
       ? ChameleonStorageService.getPreviewMediaIds(activeGrp)
       : ChameleonStorageService.getPreviewMediaIds(compCfg);
     const select = document.getElementById("previewMediaSelect");
-    if (!ids.includes(previewSelectedMediaId)) previewSelectedMediaId = ids[0] || null;
+    if (!ids.includes(previewSelectedMediaId)) {
+      previewSelectedMediaId = (activeGrp?.activeMediaId && ids.includes(activeGrp.activeMediaId))
+        ? activeGrp.activeMediaId
+        : (ids[0] || null);
+    }
     select.replaceChildren();
     if (!ids.length) {
       const option = document.createElement("option");
@@ -739,6 +747,7 @@
             media.alt = record.name || "Selected layer";
           }
         }
+        media.draggable = false;
         applyMediaLayerStylesToNode(media, grp);
         wrap.appendChild(media);
         loadedNodes.push(wrap);
@@ -1051,6 +1060,54 @@
     return { x: 0, y: 0, w: 1, h: 1 };
   }
 
+  function getCompOutlineSummary(compId) {
+    const cfg = workingSiteConfig.components?.[compId];
+    const compGroups = cfg
+      ? normalizeGroupStackOrder(ChameleonStorageService.getComponentGroups(cfg).filter((g) => g && g.enabled !== false && (g.playlist?.length || g.activeMediaId)))
+      : [];
+    const bgGroups = compGroups.filter((g) => getGroupRole(g) === "background");
+    const stickerGroups = compGroups.filter((g) => getGroupRole(g) === "sticker");
+    const badgeParts = [];
+    if (bgGroups.length > 0) badgeParts.push("BG");
+    if (stickerGroups.length > 0) badgeParts.push(`${stickerGroups.length} sticker${stickerGroups.length === 1 ? "" : "s"}`);
+    const previewGroup = bgGroups[0] || stickerGroups[stickerGroups.length - 1] || null;
+    const previewMediaId = previewGroup ? (previewGroup.activeMediaId || previewGroup.playlist?.[0] || null) : null;
+    return {
+      hasAny: compGroups.length > 0,
+      hasBg: bgGroups.length > 0,
+      hasSticker: stickerGroups.length > 0,
+      badgeText: badgeParts.join(" + "),
+      previewMediaId
+    };
+  }
+
+  function populateMiniMediaPreview(hostEl, mediaId, urlSet) {
+    if (!hostEl || !mediaId) return;
+    const meta = allMediaItems.find((item) => item.id === mediaId) || mediaItems.find((item) => item.id === mediaId);
+    if (meta?.mediaType === "preset" && meta.gradient) {
+      hostEl.style.background = meta.gradient;
+      return;
+    }
+    if (typeof ChameleonStorageService === "undefined") return;
+    ChameleonStorageService.getMediaRecordWithBlob(mediaId).then((rec) => {
+      if (!rec?.blob || !hostEl.isConnected) return;
+      const u = URL.createObjectURL(rec.blob);
+      studioObjectUrls.add(u);
+      urlSet.add(u);
+      if (rec.mediaType === "video") {
+        const vid = document.createElement("video");
+        vid.className = "mini-preview-video";
+        vid.src = u;
+        vid.muted = true;
+        vid.playsInline = true;
+        vid.preload = "metadata";
+        hostEl.replaceChildren(vid);
+      } else {
+        hostEl.style.backgroundImage = `url("${u}")`;
+      }
+    }).catch(() => {});
+  }
+
   function inferLayoutMapTree(components) {
     const usable = Array.isArray(components) ? components : [];
     const rootComp = usable.find((comp) => comp.id === "root_page") || usable[0];
@@ -1142,32 +1199,19 @@
     const stage = document.getElementById("layoutMapCanvas");
     if (!stage) return;
     const previousScrollTop = stage.scrollTop;
+    releaseStudioUrlSet(outlineThumbUrls);
     stage.replaceChildren();
 
     const tree = inferLayoutMapTree(detectedComponents);
     const selectedComp = detectedComponents.find((comp) => comp.id === selectedCompId) || detectedComponents[0] || null;
-    const selectedName = document.getElementById("mapSelectedAreaName");
-    const assignedSummary = document.getElementById("mapAssignedMediaSummary");
-    if (selectedName) selectedName.textContent = selectedComp ? getComponentDisplayLabel(selectedComp) : "No area selected";
-    if (assignedSummary) {
-      const cfg = selectedComp ? workingSiteConfig.components?.[selectedComp.id] : null;
-      const groups = cfg ? ChameleonStorageService.getComponentGroups(cfg).filter((g) => (g.playlist?.length || g.activeMediaId)) : [];
-      const bgCount = groups.filter((g) => getGroupRole(g) === "background").length;
-      const stickerCount = groups.filter((g) => getGroupRole(g) === "sticker").length;
-      const parts = [];
-      if (bgCount > 0) parts.push("Background");
-      if (stickerCount > 0) parts.push(`${stickerCount} sticker${stickerCount === 1 ? "" : "s"}`);
-      const primaryGrp = groups[0] || cfg;
-      const activeId = primaryGrp?.activeMediaId || primaryGrp?.playlist?.[0];
-      const activeMedia = activeId ? allMediaItems.find((item) => item.id === activeId) : null;
-      assignedSummary.textContent = parts.length
-        ? `${parts.join(" + ")}${activeMedia ? ` · ${activeMedia.name}` : ""}`
-        : "Nothing assigned yet";
-      const mapPickerBtn = document.getElementById("btnOpenEditorMediaPicker");
-      if (mapPickerBtn) {
-        mapPickerBtn.textContent = bgCount > 0 ? "Change background" : "Set background";
-        mapPickerBtn.classList.toggle("btn-primary", bgCount === 0 && stickerCount === 0);
-      }
+    const chooseButton = document.getElementById("btnOpenEditorMediaPicker");
+    if (chooseButton) {
+      const sCfg = selectedComp ? workingSiteConfig.components?.[selectedComp.id] : null;
+      const sGroups = sCfg ? ChameleonStorageService.getComponentGroups(sCfg).filter((g) => (g.playlist?.length || g.activeMediaId)) : [];
+      const bgCount = sGroups.filter((g) => getGroupRole(g) === "background").length;
+      const stickerCount = sGroups.filter((g) => getGroupRole(g) === "sticker").length;
+      chooseButton.textContent = bgCount > 0 ? "Edit BG" : "Set BG";
+      chooseButton.classList.toggle("btn-primary", bgCount === 0 && stickerCount === 0);
     }
 
     if (!tree) {
@@ -1332,20 +1376,46 @@
     const outline = document.createElement("section");
     outline.className = "map-schematic";
     outline.setAttribute("aria-label", "Approximate page area outline");
+    const rootSummary = getCompOutlineSummary("root_page");
     const outlineHeading = document.createElement("div");
     outlineHeading.className = "map-schematic-heading";
+    const outlineTitleGroup = document.createElement("div");
+    outlineTitleGroup.className = "map-schematic-heading-left";
     const outlineTitle = document.createElement("strong");
     outlineTitle.textContent = "Page outline";
+    outlineTitleGroup.appendChild(outlineTitle);
+    if (rootSummary.hasAny) {
+      const rootStatusPill = document.createElement("button");
+      rootStatusPill.type = "button";
+      rootStatusPill.className = "map-outline-root-pill";
+      rootStatusPill.textContent = `Entire website: ${rootSummary.badgeText}`;
+      rootStatusPill.title = "Click to select Entire website";
+      rootStatusPill.addEventListener("click", () => selectComponentArea("root_page"));
+      outlineTitleGroup.appendChild(rootStatusPill);
+    }
     const outlineNote = document.createElement("span");
     outlineNote.textContent = "Regions can overlap on long pages";
-    outlineHeading.append(outlineTitle, outlineNote);
+    outlineHeading.append(outlineTitleGroup, outlineNote);
     const frame = document.createElement("div");
     frame.className = "map-schematic-frame";
     const wholePage = document.createElement("button");
     wholePage.type = "button";
-    wholePage.className = `map-schematic-root${selectedCompId === "root_page" ? " selected" : ""}`;
-    wholePage.textContent = "Entire website";
-    wholePage.title = "Select the entire website";
+    wholePage.className = `map-schematic-root${selectedCompId === "root_page" ? " selected" : ""}${rootSummary.hasAny ? " has-custom" : ""}`;
+    if (rootSummary.previewMediaId) {
+      const bgPreview = document.createElement("span");
+      bgPreview.className = "map-outline-bg-preview";
+      bgPreview.setAttribute("aria-hidden", "true");
+      populateMiniMediaPreview(bgPreview, rootSummary.previewMediaId, outlineThumbUrls);
+      wholePage.appendChild(bgPreview);
+    }
+    const rootHead = document.createElement("span");
+    rootHead.className = "map-outline-region-head";
+    const rootLabel = document.createElement("span");
+    rootLabel.className = "map-outline-region-title";
+    rootLabel.textContent = "Entire website";
+    rootHead.appendChild(rootLabel);
+    wholePage.appendChild(rootHead);
+    wholePage.title = rootSummary.badgeText ? `Entire website · ${rootSummary.badgeText}` : "Select the entire website";
     wholePage.addEventListener("click", () => selectComponentArea("root_page"));
     const rootArea = detectedComponents.find((comp) => comp.id === "root_page");
     if (rootArea) bindDropZoneEvents(wholePage, rootArea);
@@ -1367,16 +1437,40 @@
         const width = Math.min(100 - left, rect.w * 100);
         const height = Math.min(100 - top, rect.h * 100);
         if (width < 1 || height < 1) continue;
+        const summary = getCompOutlineSummary(comp.id);
+        const displayLabel = getComponentDisplayLabel(comp);
         const region = document.createElement("button");
         region.type = "button";
-        region.className = `map-schematic-region${comp.id === selectedCompId ? " selected" : ""}`;
+        region.className = `map-schematic-region${comp.id === selectedCompId ? " selected" : ""}${summary.hasAny ? " has-custom" : ""}${summary.hasBg ? " has-bg" : ""}`;
         region.style.left = `${left}%`;
         region.style.top = `${top}%`;
         region.style.width = `${width}%`;
         region.style.height = `${height}%`;
-        region.textContent = width > 13 && height > 4 ? getComponentDisplayLabel(comp) : "";
-        region.title = getComponentDisplayLabel(comp);
-        region.setAttribute("aria-label", `Select ${getComponentDisplayLabel(comp)}`);
+        if (summary.previewMediaId) {
+          const bgPreview = document.createElement("span");
+          bgPreview.className = "map-outline-bg-preview";
+          bgPreview.setAttribute("aria-hidden", "true");
+          populateMiniMediaPreview(bgPreview, summary.previewMediaId, outlineThumbUrls);
+          region.appendChild(bgPreview);
+        }
+        const regionHead = document.createElement("span");
+        regionHead.className = "map-outline-region-head";
+        if (width > 13 && height > 4) {
+          const labelSpan = document.createElement("span");
+          labelSpan.className = "map-outline-region-title";
+          labelSpan.textContent = displayLabel;
+          regionHead.appendChild(labelSpan);
+        }
+        if (summary.badgeText) {
+          const badge = document.createElement("span");
+          const canShowText = width > 15 && height > 5;
+          badge.className = `map-outline-badge${summary.hasBg ? " is-bg" : " is-sticker"}${canShowText ? "" : " is-compact-dot"}`;
+          badge.textContent = canShowText ? summary.badgeText : "";
+          regionHead.appendChild(badge);
+        }
+        region.appendChild(regionHead);
+        region.title = summary.badgeText ? `${displayLabel} · ${summary.badgeText}` : displayLabel;
+        region.setAttribute("aria-label", summary.badgeText ? `Select ${displayLabel} (${summary.badgeText})` : `Select ${displayLabel}`);
         region.addEventListener("click", () => selectComponentArea(comp.id));
         bindDropZoneEvents(region, comp);
         frame.appendChild(region);
@@ -1613,7 +1707,6 @@
     const fitField = document.getElementById("fitModeField");
     const readability = document.getElementById("readabilityDetails");
     const tintField = document.getElementById("tintColorField");
-    const stickerHint = document.getElementById("stickerRoleHint");
     const convertBtn = document.getElementById("btnConvertLayerRole");
     const opacityLabel = document.getElementById("labelSliderOpacity");
     const visualHeading = document.getElementById("visualControlsHeading");
@@ -1625,14 +1718,13 @@
     if (fitField) fitField.hidden = isSticker;
     if (readability) readability.hidden = isSticker;
     if (tintField) tintField.hidden = isSticker;
-    if (stickerHint) stickerHint.hidden = !isSticker;
     if (convertBtn) {
       convertBtn.hidden = !hasAnyLayers;
+      convertBtn.disabled = false;
       convertBtn.textContent = isSticker ? "Make background" : "Make sticker";
-      convertBtn.disabled = isSticker && hasExistingBackground;
       convertBtn.title = isSticker
         ? (hasExistingBackground
-          ? "This area already has a background. Edit or remove it first."
+          ? "This area already has a background. Remove or demote the existing background first."
           : "Expand to 100% and set as the full-area background")
         : "Shrink to a floating sticker above any background";
     }
@@ -1678,8 +1770,23 @@
     const activeRole = groupsList.length > 0 ? getGroupRole(cfg) : "background";
     const isSticker = groupsList.length > 0 && activeRole === "sticker";
     const hasBgLayer = groupsList.some((g) => getGroupRole(g) === "background");
-    const bgSetBtn = document.getElementById("btnSetBackgroundLayer");
+    const bgSetBtn = document.getElementById("btnOpenEditorMediaPicker");
     if (bgSetBtn) bgSetBtn.textContent = hasBgLayer ? "Edit BG" : "Set BG";
+
+    releaseStudioUrlSet(heroThumbUrls);
+    const heroThumbEl = document.getElementById("customizeHeroThumb");
+    if (heroThumbEl) {
+      heroThumbEl.replaceChildren();
+      heroThumbEl.style.background = "";
+      heroThumbEl.style.backgroundImage = "";
+      const heroMediaId = cfg?.activeMediaId || (Array.isArray(cfg?.playlist) ? cfg.playlist[0] : null);
+      if (heroMediaId) {
+        heroThumbEl.hidden = false;
+        populateMiniMediaPreview(heroThumbEl, heroMediaId, heroThumbUrls);
+      } else {
+        heroThumbEl.hidden = true;
+      }
+    }
 
     const groupsCountTag = document.getElementById("mediaGroupsCountTag");
     if (groupsCountTag) {
@@ -1706,16 +1813,77 @@
         }
       });
 
+      let draggedStickerId = null;
       const buildLayerRow = (entry, stickerPosInStickers, totalStickers) => {
         const { grp, gIdx, role, num } = entry;
         const gRow = document.createElement("div");
         gRow.className = `media-group-row${grp.id === cfg.id ? " active" : ""}`;
+        gRow.dataset.groupId = grp.id;
         gRow.addEventListener("click", (ev) => {
           if (ev.target.closest("button")) return;
           selectedGroupId = grp.id;
+          previewSelectedMediaId = null;
           renderRightInspectorPanel();
           updateMediaFramingVisual();
         });
+
+        if (role === "sticker" && totalStickers > 1) {
+          gRow.draggable = true;
+          const grip = document.createElement("span");
+          grip.className = "drag-grip";
+          grip.textContent = "⋮⋮";
+          grip.title = "Drag to reorder sticker layer";
+          grip.setAttribute("aria-hidden", "true");
+          gRow.appendChild(grip);
+
+          gRow.addEventListener("dragstart", (ev) => {
+            if (ev.target.closest("button")) { ev.preventDefault(); return; }
+            draggedStickerId = grp.id;
+            gRow.classList.add("is-dragging");
+            if (ev.dataTransfer) {
+              ev.dataTransfer.effectAllowed = "move";
+              ev.dataTransfer.setData("text/chameleon-layer-id", grp.id);
+            }
+          });
+          gRow.addEventListener("dragover", (ev) => {
+            if (!draggedStickerId || draggedStickerId === grp.id) return;
+            ev.preventDefault();
+            const r = gRow.getBoundingClientRect();
+            const above = ev.clientY < r.top + r.height / 2;
+            gRow.classList.toggle("drag-over-above", above);
+            gRow.classList.toggle("drag-over-below", !above);
+          });
+          gRow.addEventListener("dragleave", () => {
+            gRow.classList.remove("drag-over-above", "drag-over-below");
+          });
+          gRow.addEventListener("drop", async (ev) => {
+            ev.preventDefault();
+            const isAbove = gRow.classList.contains("drag-over-above");
+            gRow.classList.remove("drag-over-above", "drag-over-below");
+            if (!draggedStickerId || draggedStickerId === grp.id) return;
+            const liveCfg = ensureComponentInWorkingConfig(comp);
+            const liveGroups = normalizeGroupStackOrder(ensureGroupsOnConfig(liveCfg));
+            const minStickerIdx = liveGroups.some((item) => getGroupRole(item) === "background") ? 1 : 0;
+            const fromIdx = liveGroups.findIndex((item) => item.id === draggedStickerId);
+            if (fromIdx < minStickerIdx) return;
+            pushUndoState();
+            const [moved] = liveGroups.splice(fromIdx, 1);
+            const targetNow = liveGroups.findIndex((item) => item.id === grp.id);
+            if (targetNow < minStickerIdx) {
+              liveGroups.splice(fromIdx, 0, moved);
+              return;
+            }
+            const insertAt = Math.max(minStickerIdx, Math.min(liveGroups.length, isAbove ? targetNow + 1 : targetNow));
+            liveGroups.splice(insertAt, 0, moved);
+            syncPrimaryGroupToComponentTopLevel(liveCfg);
+            await pushLivePreviewToTab(false);
+            renderAllPanels();
+          });
+          gRow.addEventListener("dragend", () => {
+            draggedStickerId = null;
+            groupsContainer.querySelectorAll(".media-group-row").forEach((el) => el.classList.remove("is-dragging", "drag-over-above", "drag-over-below"));
+          });
+        }
 
         const rolePill = document.createElement("span");
         rolePill.className = `layer-role-pill ${role === "background" ? "is-background" : "is-sticker"}`;
@@ -1895,12 +2063,66 @@
       emptyWrap.append(emptyP, chooseBtn);
       playlistContainer.appendChild(emptyWrap);
     } else {
+      let draggedPlaylistIdx = null;
       playlist.forEach((mediaId, idx) => {
         const meta = allMediaItems.find((m) => m.id === mediaId);
         const isCurrentActive = mediaId === activeMediaId;
         const row = document.createElement("div");
         row.className = `playlist-row${isCurrentActive ? " is-active" : ""}`;
-        row.title = isCurrentActive ? "Currently showing on website" : "Click to show this item now";
+        row.title = isCurrentActive ? "Currently showing on website" : "Click to show this item now (drag handle to reorder)";
+        if (playlist.length > 1) {
+          row.draggable = true;
+          row.dataset.playlistIdx = String(idx);
+          const grip = document.createElement("span");
+          grip.className = "drag-grip";
+          grip.textContent = "⋮⋮";
+          grip.title = "Drag to reorder item";
+          grip.setAttribute("aria-hidden", "true");
+          row.appendChild(grip);
+
+          row.addEventListener("dragstart", (ev) => {
+            if (ev.target.closest("button")) { ev.preventDefault(); return; }
+            draggedPlaylistIdx = idx;
+            row.classList.add("is-dragging");
+            if (ev.dataTransfer) {
+              ev.dataTransfer.effectAllowed = "move";
+              ev.dataTransfer.setData("text/chameleon-playlist-idx", String(idx));
+            }
+          });
+          row.addEventListener("dragover", (ev) => {
+            if (draggedPlaylistIdx === null || draggedPlaylistIdx === idx) return;
+            ev.preventDefault();
+            const r = row.getBoundingClientRect();
+            const above = ev.clientY < r.top + r.height / 2;
+            row.classList.toggle("drag-over-above", above);
+            row.classList.toggle("drag-over-below", !above);
+          });
+          row.addEventListener("dragleave", () => {
+            row.classList.remove("drag-over-above", "drag-over-below");
+          });
+          row.addEventListener("drop", async (ev) => {
+            ev.preventDefault();
+            const isAbove = row.classList.contains("drag-over-above");
+            row.classList.remove("drag-over-above", "drag-over-below");
+            if (draggedPlaylistIdx === null || draggedPlaylistIdx === idx) return;
+            const targetCompCfg = ensureComponentInWorkingConfig(comp);
+            const targetGrp = getActiveGroupFromConfig(targetCompCfg, true);
+            if (!Array.isArray(targetGrp.playlist) || draggedPlaylistIdx >= targetGrp.playlist.length) return;
+            pushUndoState();
+            const from = draggedPlaylistIdx;
+            const [moved] = targetGrp.playlist.splice(from, 1);
+            const targetAfterSplice = from < idx ? idx - 1 : idx;
+            const insertAt = Math.max(0, Math.min(targetGrp.playlist.length, isAbove ? targetAfterSplice : targetAfterSplice + 1));
+            targetGrp.playlist.splice(insertAt, 0, moved);
+            syncPrimaryGroupToComponentTopLevel(targetCompCfg);
+            await pushLivePreviewToTab(false);
+            renderAllPanels();
+          });
+          row.addEventListener("dragend", () => {
+            draggedPlaylistIdx = null;
+            playlistContainer.querySelectorAll(".playlist-row").forEach((el) => el.classList.remove("is-dragging", "drag-over-above", "drag-over-below"));
+          });
+        }
         row.addEventListener("click", async (ev) => {
           if (ev.target.closest("button")) return;
           if (isCurrentActive) return;
@@ -3059,6 +3281,7 @@
       renderWebsitesView().catch((err) => showAlert(`Could not load websites: ${err?.message || err}`, true));
     }
     if (currentView === "preview" && previousView !== "preview" && studioReady) {
+      previewSelectedMediaId = null;
       renderMediaFramingPreview();
       capturePreviewSnapshot({ forceRefresh: false });
     }
@@ -4032,6 +4255,19 @@
     });
     document.getElementById("previewMediaSelect")?.addEventListener("change", (event) => {
       previewSelectedMediaId = event.target.value || null;
+      const comp = detectedComponents.find((c) => c.id === selectedCompId) || detectedComponents[0];
+      if (comp && previewSelectedMediaId) {
+        const cfg = ensureComponentInWorkingConfig(comp);
+        const activeGrp = getActiveGroupFromConfig(cfg, false);
+        if (activeGrp && activeGrp.activeMediaId !== previewSelectedMediaId) {
+          pushUndoState();
+          activeGrp.activeMediaId = previewSelectedMediaId;
+          syncPrimaryGroupToComponentTopLevel(cfg);
+          pushLivePreviewToTab(false);
+          renderRightInspectorPanel();
+          renderCenterLayoutMap();
+        }
+      }
       renderMediaFramingPreview();
     });
     document.getElementById("previewModeSelect")?.addEventListener("change", renderMediaFramingPreview);
@@ -4063,6 +4299,27 @@
     document.getElementById("btnPreviewMediaPrev")?.addEventListener("click", () => cycleActiveLayerPlaylist(-1));
     document.getElementById("btnPreviewMediaNext")?.addEventListener("click", () => cycleActiveLayerPlaylist(1));
 
+    document.getElementById("btnResetPreviewFraming")?.addEventListener("click", () => {
+      const comp = detectedComponents.find((item) => item.id === selectedCompId) || detectedComponents[0];
+      if (!comp) return;
+      const cfg = workingSiteConfig.components?.[comp.id];
+      const activeGrp = cfg ? getActiveGroupFromConfig(cfg, false) : null;
+      if (!activeGrp) return;
+      pushUndoState();
+      const isSticker = getGroupRole(activeGrp) === "sticker";
+      activeGrp.mediaZoom = isSticker ? 35 : 100;
+      activeGrp.mediaPositionX = 50;
+      activeGrp.mediaPositionY = 50;
+      activeGrp.rotationDeg = 0;
+      activeGrp.stickyPosition = false;
+      syncPrimaryGroupToComponentTopLevel(cfg);
+      updateMediaFramingVisual();
+      renderMediaFramingPreview();
+      renderRightInspectorPanel();
+      pushLivePreviewToTab(false);
+      showAlert("Framing reset to default (use ← Back anytime to undo).", false);
+    });
+
     document.getElementById("chkPreviewStickyPosition")?.addEventListener("change", (event) => {
       const comp = detectedComponents.find((item) => item.id === selectedCompId) || detectedComponents[0];
       if (!comp) return;
@@ -4075,11 +4332,18 @@
       pushLivePreviewToTab(false);
     });
 
+    const previewSnapshotImg = document.getElementById("previewSnapshotImage");
+    if (previewSnapshotImg) previewSnapshotImg.draggable = false;
+    const framingStage = document.getElementById("mediaFramingStage");
+    if (framingStage) framingStage.addEventListener("dragstart", (event) => event.preventDefault());
+
     const previewTargetRegion = document.getElementById("previewTargetRegion");
     if (previewTargetRegion) {
       let dragState = null;
+      previewTargetRegion.addEventListener("dragstart", (event) => event.preventDefault());
       previewTargetRegion.addEventListener("pointerdown", (event) => {
-        if (!previewTargetRegion.classList.contains("is-draggable")) return;
+        if (event.button !== 0 || !previewTargetRegion.classList.contains("is-draggable")) return;
+        event.preventDefault();
         const hitLayer = event.target?.closest?.(".preview-layer-item[data-group-id]");
         if (hitLayer?.dataset.groupId && hitLayer.dataset.groupId !== selectedGroupId) {
           selectedGroupId = hitLayer.dataset.groupId;
@@ -4125,6 +4389,7 @@
         if (!dragState || event.pointerId !== dragState.pointerId) return;
         dragState = null;
         try { previewTargetRegion.releasePointerCapture(event.pointerId); } catch (_) {}
+        renderRightInspectorPanel();
       };
       previewTargetRegion.addEventListener("pointerup", stopDrag);
       previewTargetRegion.addEventListener("pointercancel", stopDrag);
@@ -4137,8 +4402,6 @@
     });
 
     setupSettingsNavigation();
-    document.getElementById("btnSetBackgroundLayer")?.addEventListener("click", () => openLayerPickerForRole("background"));
-    document.getElementById("btnQuickAddSticker")?.addEventListener("click", () => openLayerPickerForRole("sticker"));
     document.getElementById("btnAddMediaGroup")?.addEventListener("click", () => openLayerPickerForRole("sticker"));
     document.getElementById("btnEditActiveLayerMedia")?.addEventListener("click", () => openEditorMediaPicker());
     document.getElementById("btnPlaylistPrev")?.addEventListener("click", () => cycleActiveLayerPlaylist(-1));
@@ -4149,7 +4412,6 @@
     });
     document.getElementById("btnMapViewOutline")?.addEventListener("click", () => setCenterMapViewMode("outline"));
     document.getElementById("btnMapViewList")?.addEventListener("click", () => setCenterMapViewMode("list"));
-    document.getElementById("btnJumpToSiteMatching")?.addEventListener("click", () => setEditorSidebarView("areas", true));
 
     syncLibraryPrefsBannerVisibility();
     document.getElementById("btnDismissLibraryPrefsNote")?.addEventListener("click", () => {
@@ -4325,6 +4587,8 @@
       } finally {
         button.disabled = false;
         button.textContent = "Rescan";
+        clearTimeout(button._feedbackTimer);
+        button._feedbackTimer = setTimeout(() => { feedback.hidden = true; }, 4500);
       }
     });
 
@@ -4455,17 +4719,37 @@
       if (workingSiteConfig.components && workingSiteConfig.components[selectedCompId]) {
         delete workingSiteConfig.components[selectedCompId];
       }
+      selectedGroupId = null;
+      previewSelectedMediaId = null;
       await pushLivePreviewToTab(false);
       renderAllPanels();
     });
 
     document.getElementById("btnResetEntireSite").addEventListener("click", async () => {
+      const dialog = document.getElementById("resetWebsiteConfirmDialog");
+      const hostEl = document.getElementById("resetWebsiteHostLabel");
+      if (hostEl) hostEl.textContent = targetHostname || targetSiteKey || "this website";
+      let confirmed = false;
+      if (dialog && typeof dialog.showModal === "function") {
+        dialog.returnValue = "cancel";
+        confirmed = await new Promise((resolve) => {
+          const onClose = () => {
+            dialog.removeEventListener("close", onClose);
+            resolve(dialog.returnValue === "confirm");
+          };
+          dialog.addEventListener("close", onClose);
+          dialog.showModal();
+        });
+      }
+      if (!confirmed) return;
       pushUndoState();
       workingSiteConfig = {
         ...workingSiteConfig,
         enabled: true,
         components: {}
       };
+      selectedGroupId = null;
+      previewSelectedMediaId = null;
       await pushLivePreviewToTab(false);
       renderAllPanels();
     });
